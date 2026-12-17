@@ -254,6 +254,10 @@ func TestEmpty(t *testing.T) {
 	if a := h.Activity(); len(a.Published) != 0 {
 		t.Fatalf("%+v", a)
 	}
+	d := h.Learn()
+	if len(d.Policy.Writers) != 0 || d.Policy.MaxRate != 0 {
+		t.Fatalf("%+v", d)
+	}
 }
 
 // seg sends one client segment at an offset from the current sequence
