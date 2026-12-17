@@ -3,6 +3,7 @@ package hive
 import (
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -703,3 +704,63 @@ func TestLimits(t *testing.T) {
 		t.Fatalf("%+v", td)
 	}
 }
+
+func TestLearn(t *testing.T) {
+	l := newLab(t, Options{})
+	sensor(l, "192.0.2.21", "sensor-21")
+	sensor(l, "192.0.2.22", "sensor-22")
+	ctl := l.open("192.0.2.20", broker, mqtt.V311)
+	ctl.up(connect("line-ctl", "ctl", true, 60, mqtt.V311)).down(ack(0)).up(pub("cmd/line1/start", 0, false, 0, "go"))
+	l.open("192.0.2.23", "192.0.2.10:8883", mqtt.V311).raw(true, []byte{0x16, 3, 1})
+	l.open("192.0.2.24", "203.0.113.9:1883", mqtt.V311).up(connect("r", "r", false, 60, mqtt.V311)).down(ack(5))
+	for i := range 11 {
+		c := l.open("192.0.2."+itoa(140+i), broker, mqtt.V311)
+		c.up(connect("", "", false, 60, mqtt.V311)).down(ack(0)).up(pub("meters/"+itoa(i)+"/kwh", 0, true, 0, "1"))
+	}
+	d := l.h.Learn()
+	p := d.Policy
+	var writers []string
+	for _, w := range p.Writers {
+		line := w.Filter
+		for _, pr := range w.Prefixes {
+			line += " " + pr.String()
+		}
+		writers = append(writers, line)
+	}
+	if !slices.Equal(writers, []string{"meters/# 192.0.2.0/24", "site/# 192.0.2.21/32 192.0.2.22/32"}) {
+		t.Fatalf("%v", writers)
+	}
+	if !slices.Equal(p.Retain, []string{"meters/#", "site/#"}) || p.MaxRate != 10 || p.MaxPayload != 1024 {
+		t.Fatalf("%+v", p)
+	}
+	if len(p.Brokers) != 2 || p.Brokers[0] != ap(broker) || p.Brokers[1] != ap("192.0.2.10:8883") || p.Anonymous != "" || p.PlaintextAuth != "" {
+		t.Fatalf("%+v", p.Brokers)
+	}
+	var skipped []string
+	for _, s := range d.Skipped {
+		skipped = append(skipped, s.What)
+	}
+	if !slices.Equal(skipped, []string{"line-ctl", "cmd/#", "anonymous deny", "plaintext-auth deny"}) {
+		t.Fatalf("%v", skipped)
+	}
+	if d.Skipped[0].Why != "password sent without TLS" {
+		t.Fatal(d.Skipped[0].Why)
+	}
+	text := d.Text("plant.pcap")
+	if !strings.HasPrefix(text, "# Drafted by hivemoth from plant.pcap.\n") || !strings.Contains(text, "#   cmd/#: only clients with findings wrote there\n") {
+		t.Fatal(text)
+	}
+	back, err := policy.Load(strings.NewReader(text), "draft")
+	if err != nil || len(back.Writers) != 2 {
+		t.Fatal(err)
+	}
+
+	// A healthy capture drafts the strict lines too.
+	l2 := newLab(t, Options{})
+	sensor(l2, "192.0.2.21", "sensor-21")
+	if d := l2.h.Learn(); d.Policy.Anonymous != "deny" || d.Policy.PlaintextAuth != "deny" || len(d.Skipped) != 0 || len(d.Policy.Retain) != 1 {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
