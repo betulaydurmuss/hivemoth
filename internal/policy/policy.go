@@ -340,3 +340,69 @@ func prefix(s string) (netip.Prefix, error) {
 	}
 	return pr, nil
 }
+
+// Format writes a policy in the form Load reads, with a comment on top.
+func Format(w io.Writer, p *Policy, comment string) error {
+	var b strings.Builder
+	for _, l := range strings.Split(strings.TrimSpace(comment), "\n") {
+		if l != "" {
+			fmt.Fprintf(&b, "# %s\n", l)
+		}
+	}
+	block := func(lines ...string) {
+		var kept []string
+		for _, l := range lines {
+			if l != "" {
+				kept = append(kept, l)
+			}
+		}
+		if len(kept) > 0 {
+			b.WriteString("\n" + strings.Join(kept, "\n") + "\n")
+		}
+	}
+	join := func(word string, vs []string) string {
+		if len(vs) == 0 {
+			return ""
+		}
+		return word + " " + strings.Join(vs, " ")
+	}
+	var nets, brokers []string
+	for _, pr := range p.Networks {
+		nets = append(nets, pr.String())
+	}
+	for _, a := range p.Brokers {
+		brokers = append(brokers, a.String())
+	}
+	block(join("network", nets))
+	block(join("broker", brokers))
+	var writers []string
+	for _, wr := range p.Writers {
+		var prs []string
+		for _, pr := range wr.Prefixes {
+			prs = append(prs, pr.String())
+		}
+		writers = append(writers, "writer "+wr.Filter+" "+strings.Join(prs, " "))
+	}
+	block(writers...)
+	block(join("retain", p.Retain))
+	var ports []string
+	for _, n := range p.TLSPorts {
+		ports = append(ports, strconv.Itoa(int(n)))
+	}
+	anon, plain, rate, size := "", "", "", ""
+	if p.Anonymous != "" {
+		anon = "anonymous " + p.Anonymous
+	}
+	if p.PlaintextAuth != "" {
+		plain = "plaintext-auth " + p.PlaintextAuth
+	}
+	if p.MaxRate > 0 {
+		rate = "max-rate " + strconv.Itoa(p.MaxRate)
+	}
+	if p.MaxPayload > 0 {
+		size = "max-payload " + SizeText(p.MaxPayload)
+	}
+	block(anon, plain, join("tls-ports", ports), rate, size)
+	_, err := io.WriteString(w, b.String())
+	return err
+}

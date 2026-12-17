@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"reflect"
@@ -145,5 +146,30 @@ func TestLoadErrors(t *testing.T) {
 		if SizeText(n) != want {
 			t.Errorf("%d: %s", n, SizeText(n))
 		}
+	}
+}
+
+func TestFormatRoundTrip(t *testing.T) {
+	p, err := Load(strings.NewReader(example), "site.policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := Format(&b, p, "Drafted from plant.pcap.\nCheck each line."); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(b.String(), "# Drafted from plant.pcap.\n# Check each line.\n\nnetwork ") {
+		t.Fatal(b.String())
+	}
+	back, err := Load(&b, "site.policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, p) {
+		t.Fatalf("got  %+v\nwant %+v", back, p)
+	}
+	var e bytes.Buffer
+	if err := Format(&e, &Policy{}, ""); err != nil || e.String() != "" {
+		t.Fatalf("%q %v", e.String(), err)
 	}
 }
