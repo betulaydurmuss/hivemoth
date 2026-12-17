@@ -144,3 +144,60 @@ func TestStream(t *testing.T) {
 		t.Fatal(types)
 	}
 }
+
+func TestMalformed(t *testing.T) {
+	pub := Marshal(Packet{Type: TypePublish, Topic: "a/b", QoS: 1, ID: 1, Payload: []byte("x")}, V311)
+	cases := map[string]struct {
+		b    []byte
+		v    uint8
+		want error
+	}{
+		"empty":          {nil, V311, ErrShort},
+		"half length":    {[]byte{0x30, 0x80}, V311, ErrShort},
+		"long length":    {[]byte{0x30, 0xff, 0xff, 0xff, 0xff, 0x01}, V311, ErrMalformed},
+		"cut":            {pub[:len(pub)-1], V311, ErrShort},
+		"qos 3":          {[]byte{0x36, 0x05, 0, 1, 'a', 0, 1}, V311, ErrMalformed},
+		"wildcard topic": {[]byte{0x30, 0x04, 0, 2, 'a', '#'}, V311, ErrMalformed},
+		"no topic":       {[]byte{0x30, 0x03, 0, 0, 'x'}, V311, ErrMalformed},
+		"bad utf8":       {[]byte{0x30, 0x04, 0, 2, 0xff, 0xfe}, V311, ErrMalformed},
+		"type 0":         {[]byte{0x00, 0x00}, V311, ErrMalformed},
+		"pubrel flags":   {[]byte{0x60, 0x02, 0, 1}, V311, ErrMalformed},
+		"puback flags":   {[]byte{0x42, 0x02, 0, 1}, V311, ErrMalformed},
+		"sub flags":      {[]byte{0x80, 0x06, 0, 1, 0, 1, 'a', 0}, V311, ErrMalformed},
+		"sub empty":      {[]byte{0x82, 0x02, 0, 1}, V311, ErrMalformed},
+		"sub filter":     {[]byte{0x82, 0x07, 0, 1, 0, 2, '#', 'a', 0}, V311, ErrMalformed},
+		"ping extra":     {[]byte{0xc0, 0x01, 0}, V311, ErrMalformed},
+		"connack short":  {[]byte{0x20, 0x01, 0}, V311, ErrMalformed},
+		"bad property":   {[]byte{0x30, 0x06, 0, 1, 'a', 2, 0x7f, 0}, V5, ErrMalformed},
+		"long property":  {[]byte{0x30, 0x05, 0, 1, 'a', 9, 0}, V5, ErrMalformed},
+		"other protocol": {[]byte{0x10, 0x07, 0, 4, 'H', 'T', 'T', 'P', 4}, V311, ErrNotMQTT},
+		"wrong level":    {[]byte{0x10, 0x07, 0, 4, 'M', 'Q', 'T', 'T', 3}, V311, ErrNotMQTT},
+		"connect cut":    {[]byte{0x10, 0x08, 0, 4, 'M', 'Q', 'T', 'T', 4, 0}, V311, ErrMalformed},
+		"reserved flag":  {[]byte{0x10, 0x0c, 0, 4, 'M', 'Q', 'T', 'T', 4, 1, 0, 60, 0, 0}, V311, ErrMalformed},
+		"will qos alone": {[]byte{0x10, 0x0c, 0, 4, 'M', 'Q', 'T', 'T', 4, 8, 0, 60, 0, 0}, V311, ErrMalformed},
+		"connect extra":  {[]byte{0x10, 0x0d, 0, 4, 'M', 'Q', 'T', 'T', 4, 0, 0, 60, 0, 0, 1}, V311, ErrMalformed},
+		"protocol cut":   {[]byte{0x10, 0x02, 0, 4}, V311, ErrMalformed},
+	}
+	for name, c := range cases {
+		if _, _, err := Parse(c.b, c.v); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Len([]byte{0x30}); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	if _, err := Head([]byte{0x30}, V311); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	if _, err := Head([]byte{0x20, 0x02, 0, 0}, V311); !errors.Is(err, ErrMalformed) {
+		t.Fatal(err)
+	}
+	if _, err := Head([]byte{0x32, 0x40, 0, 9, 'a'}, V311); !errors.Is(err, ErrMalformed) {
+		t.Fatal(err)
+	}
+	for _, b := range [][]byte{nil, {0x10}, {0x20, 0x02, 0, 0}, {0x10, 0xff, 0xff, 0xff, 0xff, 0x01}, {0x10, 0x07, 0, 4, 'H', 'T', 'T', 'P', 4}} {
+		if Start(b) {
+			t.Fatalf("% x", b)
+		}
+	}
+}
