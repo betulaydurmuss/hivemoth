@@ -1,0 +1,138 @@
+package report
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/betulaydurmuss/hivemoth/internal/capture"
+	"github.com/betulaydurmuss/hivemoth/internal/demo"
+	"github.com/betulaydurmuss/hivemoth/internal/hive"
+	"github.com/betulaydurmuss/hivemoth/internal/policy"
+)
+
+var (
+	demoView capture.View
+	demoCap  *capture.Capture
+)
+
+func view(t *testing.T) capture.View {
+	t.Helper()
+	if demoCap == nil {
+		p, err := policy.Load(strings.NewReader(demo.Policy), "demo.policy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := capture.New("1", "demo.pcap", "demo.pcap", hive.Options{Policy: p})
+		var buf bytes.Buffer
+		if _, err := demo.WritePcap(&buf); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ReadFrom(context.Background(), &buf); err != nil {
+			t.Fatal(err)
+		}
+		demoCap, demoView = c, c.View()
+	}
+	return demoView
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func contains(t *testing.T, out string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in\n%s", w, out)
+		}
+	}
+}
+
+func TestOptions(t *testing.T) {
+	for _, o := range []Options{{Format: "xml"}, {Format: Table, Level: "loud"}, {Format: Table, Code: "nope"}, {Format: Table, Limit: -1}} {
+		if o.Check() == nil {
+			t.Errorf("%+v accepted", o)
+		}
+	}
+	fs := view(t).Findings
+	if got := Pick(fs, Options{Level: hive.Bad}); len(got) != 5 || got[len(got)-1].Level != hive.Bad {
+		t.Fatal(got)
+	}
+	if got := Pick(fs, Options{Level: hive.Warn}); len(got) != 17 {
+		t.Fatal(len(got))
+	}
+	if got := Pick(fs, Options{Code: "unauthorized-publish"}); len(got) != 2 {
+		t.Fatal(got)
+	}
+	if got := Pick(fs, Options{Limit: 2}); len(got) != 2 {
+		t.Fatal(got)
+	}
+}
+
+func TestAudit(t *testing.T) {
+	v := view(t)
+	var b bytes.Buffer
+	if err := Audit(&b, v, "demo.policy", Options{Format: Table}); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(),
+		"demo.pcap  ethernet  4685 frames over 9m59s, policy demo.policy: open to misuse or under attack",
+		"32 sessions (21 accepted, 11 refused) from 29 clients to 3 brokers, 6 sessions over TLS; 28 topics",
+		"MQTT 3.1 1, 3.1.1 27, 5.0 4; 1 unreadable",
+		"network 192.0.2.0/24",
+		"findings: 5 bad, 12 warn, 3 info",
+		"LEVEL  FINDING",
+		"client sensor-hall1-03",
+		"host 198.51.100.66")
+	b.Reset()
+	if err := Audit(&b, v, "", Options{Format: JSON, Level: hive.Bad}); err != nil {
+		t.Fatal(err)
+	}
+	var j struct {
+		Summary  hive.Summary   `json:"summary"`
+		Findings []hive.Finding `json:"findings"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &j); err != nil || len(j.Findings) != 5 || j.Summary.Sessions != 32 {
+		t.Fatal(err, j.Summary)
+	}
+	b.Reset()
+	if err := Audit(&b, v, "", Options{Format: Markdown, Code: "session-takeover"}); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "# MQTT audit: demo.pcap", "no policy", "## Brokers", "| 203.0.113.50:1883 (outside) | plain | not listed |",
+		"## Clients", "| historian |", "### bad:", "*What to do:*")
+	b.Reset()
+	if err := Audit(&b, v, "", Options{Format: Markdown, Code: "malformed", Level: hive.Bad}); err != nil || !strings.Contains(b.String(), "None.") {
+		t.Fatal(err, b.String())
+	}
+	b.Reset()
+	if err := Audit(&b, capture.View{}, "", Options{Format: Table}); err != nil || !strings.Contains(b.String(), "No findings.") || !strings.Contains(b.String(), ": clean") {
+		t.Fatal(err, b.String())
+	}
+	if Audit(&b, v, "", Options{Format: "xml"}) == nil {
+		t.Fatal("bad format accepted")
+	}
+}
+
+func TestVerdict(t *testing.T) {
+	for _, c := range []struct {
+		s    hive.Summary
+		want string
+	}{
+		{hive.Summary{Bad: 1, Warn: 2}, "open to misuse or under attack"},
+		{hive.Summary{Warn: 1}, "needs attention"},
+		{hive.Summary{Info: 3}, "clean"},
+		{hive.Summary{}, "clean"},
+	} {
+		if got := Verdict(c.s); got != c.want {
+			t.Errorf("%+v: %s", c.s, got)
+		}
+	}
+	if Worst(hive.Summary{Info: 1}) != hive.Info || Worst(hive.Summary{}) != "" {
+		t.Fatal("worst")
+	}
+}
