@@ -1,6 +1,8 @@
 package packet
 
 import (
+	"encoding/binary"
+	"errors"
 	"net/netip"
 	"testing"
 
@@ -58,6 +60,83 @@ func TestChecksums(t *testing.T) {
 	ip6 := IP(Segment{Src: v6a, Dst: v6b, Payload: []byte{1, 2, 3}})
 	if checksum(pseudo(ip6[8:24], ip6[24:40], len(ip6)-40), ip6[40:]) != 0 {
 		t.Fatal("TCP over IPv6 checksum")
+	}
+}
+
+func TestOtherLinks(t *testing.T) {
+	ip := IP(Segment{Src: v4a, Dst: v4b, Payload: []byte{9}})
+	vlan := Ethernet(Segment{Src: v4a, Dst: v4b, Payload: []byte{9}})
+	vlan = append(vlan[:12:12], append([]byte{0x81, 0x00, 0x00, 0x07, 0x08, 0x00}, vlan[14:]...)...)
+	sll := append(make([]byte, 16), ip...)
+	binary.BigEndian.PutUint16(sll[14:16], 0x0800)
+	sll2 := append(make([]byte, 20), ip...)
+	binary.BigEndian.PutUint16(sll2[0:2], 0x0800)
+	for _, c := range []struct {
+		link pcap.LinkType
+		b    []byte
+	}{
+		{pcap.LinkEthernet, vlan},
+		{pcap.LinkRaw, ip},
+		{pcap.LinkIPv4, ip},
+		{pcap.LinkNull, append([]byte{2, 0, 0, 0}, ip...)},
+		{pcap.LinkLoop, append([]byte{0, 0, 0, 2}, ip...)},
+		{pcap.LinkLinuxSLL, sll},
+		{pcap.LinkSLL2, sll2},
+	} {
+		p, err := Decode(c.link, c.b)
+		if err != nil || p.Source() != v4a || len(p.Payload) != 1 {
+			t.Errorf("%s: %+v %v", c.link, p, err)
+		}
+	}
+	if _, err := Decode(pcap.LinkType(147), ip); !errors.Is(err, ErrLink) {
+		t.Fatal(err)
+	}
+}
+
+func TestNotTCPAndShort(t *testing.T) {
+	ip := IP(Segment{Src: v4a, Dst: v4b, Payload: []byte{1, 2, 3, 4}})
+	udp := append([]byte(nil), ip...)
+	udp[9] = 17
+	arp := Ethernet(Segment{Src: v4a, Dst: v4b})
+	binary.BigEndian.PutUint16(arp[12:14], 0x0806)
+	for _, c := range []struct {
+		link pcap.LinkType
+		b    []byte
+		want error
+	}{
+		{pcap.LinkRaw, udp, ErrNotTCP},
+		{pcap.LinkEthernet, arp, ErrNotTCP},
+		{pcap.LinkRaw, []byte{0x10}, ErrNotTCP},
+		{pcap.LinkRaw, nil, ErrShort},
+		{pcap.LinkRaw, ip[:30], ErrShort},
+		{pcap.LinkRaw, ip[:10], ErrShort},
+		{pcap.LinkEthernet, []byte{1, 2}, ErrShort},
+		{pcap.LinkEthernet, append(make([]byte, 12), 0x81, 0x00, 1), ErrShort},
+		{pcap.LinkNull, []byte{2}, ErrShort},
+		{pcap.LinkLinuxSLL, make([]byte, 10), ErrShort},
+		{pcap.LinkSLL2, make([]byte, 10), ErrShort},
+		{pcap.LinkLinuxSLL, make([]byte, 30), ErrNotTCP},
+		{pcap.LinkSLL2, make([]byte, 30), ErrNotTCP},
+		{pcap.LinkRaw, IP(Segment{Src: v6a, Dst: v6b})[:30], ErrShort},
+	} {
+		if _, err := Decode(c.link, c.b); !errors.Is(err, c.want) {
+			t.Errorf("%s %x: %v, want %v", c.link, c.b, err, c.want)
+		}
+	}
+	bad := append([]byte(nil), ip...)
+	bad[0] = 0x44 // header length 16
+	if _, err := Decode(pcap.LinkRaw, bad); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	off := append([]byte(nil), ip...)
+	off[32] = 0x40 // data offset 16
+	if _, err := Decode(pcap.LinkRaw, off); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	total := append([]byte(nil), ip...)
+	binary.BigEndian.PutUint16(total[2:4], 12)
+	if _, err := Decode(pcap.LinkRaw, total); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
 	}
 }
 
