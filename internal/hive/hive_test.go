@@ -488,3 +488,82 @@ func TestTakeover(t *testing.T) {
 		}
 	}
 }
+
+const plant = `network 192.0.2.0/24
+broker 192.0.2.10:1883 192.0.2.10:8883
+writer cmd/# 192.0.2.20/32
+writer site/# 192.0.2.0/24
+retain site/+/+/status
+`
+
+func plantPolicy(t *testing.T) *policy.Policy {
+	t.Helper()
+	p, err := policy.Load(strings.NewReader(plant), "plant.policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestPolicyFindings(t *testing.T) {
+	l := newLab(t, Options{Policy: plantPolicy(t)})
+	sensor(l, "192.0.2.21", "sensor-21")
+	ctl := l.open("192.0.2.20", broker, mqtt.V311)
+	ctl.up(connect("line-ctl", "ctl", false, 60, mqtt.V311)).down(ack(0)).up(pub("cmd/line1/start", 1, false, 1, "go")).down(simple(mqtt.TypePubAck, 1))
+	// A sensor that writes a command, and sets a retained value where none belong.
+	rogue := l.open("192.0.2.31", broker, mqtt.V311)
+	rogue.up(connect("sensor-31", "sensor", false, 60, mqtt.V311)).down(ack(0))
+	rogue.up(pub("cmd/line1/stop", 0, false, 0, "now"), pub("cmd/line1/speed", 0, true, 0, "0"), pub("site/hall1/sensor-31/temp", 0, true, 0, "99"))
+	rogue.up(pub("site/hall1/sensor-31/temp", 0, true, 0, ""))
+	// A client from outside, and one that uses a broker nobody listed.
+	out := l.open("198.51.100.80", broker, mqtt.V311)
+	out.up(connect("partner", "partner", false, 60, mqtt.V311)).down(ack(0)).up(pub("ext/feed", 0, false, 0, "1"))
+	stray := l.open("192.0.2.33", "203.0.113.50:1883", mqtt.V311)
+	stray.up(connect("cloud-33", "c", false, 60, mqtt.V311)).down(ack(0))
+	l.open("192.0.2.34", "203.0.113.50:8883", mqtt.V311).raw(true, []byte{0x16, 3, 1})
+	l.open("192.0.2.35", "192.0.2.10:8883", mqtt.V311).raw(true, []byte{0x16, 3, 1})
+	fs := l.h.Findings()
+	got := codes(fs)
+	if !slices.Equal(got["unauthorized-publish"], []string{"sensor-31"}) || !slices.Equal(got["unexpected-retain"], []string{"cmd/line1/speed", "site/hall1/sensor-31/temp"}) ||
+		!slices.Equal(got["outside-client"], []string{"partner"}) || !slices.Equal(got["unknown-broker"], []string{"203.0.113.50:1883", "203.0.113.50:8883"}) {
+		t.Fatalf("%v", got)
+	}
+	u := find(t, fs, "unauthorized-publish")
+	if u.Count != 2 || u.Detail != "published 2 messages on cmd/line1/speed, cmd/line1/stop, which cmd/# keeps for other addresses" || !slices.Equal(u.Hosts, []string{"192.0.2.31"}) {
+		t.Fatalf("%+v", u)
+	}
+	if r := find(t, fs, "unexpected-retain"); r.Detail != "sensor-31 set a retained message 1 time" {
+		t.Fatal(r.Detail)
+	}
+	td, _ := l.h.Topic("site/hall1/sensor-31/temp")
+	if td.Retained != 1 || td.Cleared != 1 || td.Worst != Warn || len(td.Findings) != 1 {
+		t.Fatalf("%+v", td)
+	}
+	if cd, _ := l.h.Topic("cmd/line1/stop"); cd.Worst != Bad || len(cd.Findings) != 1 || !slices.Equal(u.Topics, []string{"cmd/line1/speed", "cmd/line1/stop"}) {
+		t.Fatalf("%+v %v", cd, u.Topics)
+	}
+	if r := find(t, fs, "unexpected-retain"); !slices.Equal(r.Hosts, []string{"192.0.2.31"}) {
+		t.Fatal(r.Hosts)
+	}
+	ub := find(t, fs, "unknown-broker")
+	if ub.Detail != "took 1 connection from 192.0.2.33" {
+		t.Fatal(ub.Detail)
+	}
+	bs := l.h.Brokers()
+	for _, b := range bs {
+		if b.Addr == "203.0.113.50:1883" && (b.Known || b.Local || b.Worst != Warn) || b.Addr == broker && !b.Known {
+			t.Fatalf("%+v", b)
+		}
+	}
+	bd, _ := l.h.Broker(ap("203.0.113.50:8883"))
+	if len(bd.Findings) != 1 || !bd.TLS {
+		t.Fatalf("%+v", bd)
+	}
+	cd, _ := l.h.Client("sensor-31")
+	if cd.Worst != Bad || len(cd.Findings) != 1 {
+		t.Fatalf("%+v", cd)
+	}
+	if s := l.h.Summary(); !slices.Equal(s.Networks, []string{"192.0.2.0/24"}) || s.Bad != 1 || s.TLSSessions != 2 {
+		t.Fatalf("%+v", s)
+	}
+}
