@@ -1033,6 +1033,23 @@ func (h *Hive) derive() []Finding {
 		f("old-protocol", old, fmt.Sprintf("spoke MQTT 3.1 in %s", plural(len(old), "session")))
 		f("no-keepalive", noKA, fmt.Sprintf("asked for no keep alive in %s", plural(len(noKA), "session")))
 
+		// Two places at once.
+		var taken []*session
+		for i, a := range g {
+			for _, b := range g[i+1:] {
+				if a.state() == "accepted" && b.state() == "accepted" && a.client.Addr() != b.client.Addr() &&
+					b.start.Before(a.endTime()) && !slices.Contains(taken, b) {
+					taken = append(taken, b)
+				}
+			}
+			if a.end == "broker" && a.endCode == mqtt.TakenOver && !slices.Contains(taken, a) {
+				taken = append(taken, a)
+			}
+		}
+		if len(taken) > 0 {
+			f("session-takeover", taken, fmt.Sprintf("was connected from %s at the same time", list(distinct(g, clientAddr), 3)))
+		}
+
 	}
 
 	// Writers and retained messages, by topic and client.
