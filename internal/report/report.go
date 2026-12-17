@@ -283,6 +283,34 @@ func sessionRows(ss []hive.Session) [][]string {
 	return out
 }
 
+// Sessions writes one line per MQTT session.
+func Sessions(w io.Writer, ss []hive.Session, format string) error {
+	return rows(w, format, ss, sessionHead, sessionRows(ss))
+}
+
+var topicHead = []string{"Topic", "Published", "Delivered", "QoS 0/1/2", "Retained", "Size", "Peak/s", "Writers", "Readers", "Worst"}
+
+func topicRows(ts []hive.Topic) [][]string {
+	out := make([][]string, 0, len(ts))
+	for _, t := range ts {
+		sz := "-"
+		if t.Published > 0 {
+			sz = size(t.AvgSize)
+			if t.MaxSize != t.AvgSize {
+				sz += " (max " + size(t.MaxSize) + ")"
+			}
+		}
+		out = append(out, []string{t.Name, fmt.Sprint(t.Published), fmt.Sprint(t.Delivered), fmt.Sprintf("%d/%d/%d", t.QoS[0], t.QoS[1], t.QoS[2]),
+			fmt.Sprint(t.Retained), sz, fmt.Sprint(t.Peak), orDash(list(t.Writers, 2)), orDash(list(t.Readers, 2)), orDash(t.Worst)})
+	}
+	return out
+}
+
+// Topics writes one line per topic.
+func Topics(w io.Writer, ts []hive.Topic, format string) error {
+	return rows(w, format, ts, topicHead, topicRows(ts))
+}
+
 var clientHead = []string{"Client", "Addresses", "User", "Version", "Sessions", "Refused", "Published", "Received", "Topics", "Worst"}
 
 func clientRows(cs []hive.Client) [][]string {
@@ -296,6 +324,11 @@ func clientRows(cs []hive.Client) [][]string {
 			fmt.Sprint(c.Published), fmt.Sprint(c.Delivered), fmt.Sprint(c.Topics), orDash(c.Worst)})
 	}
 	return out
+}
+
+// Clients writes one line per client.
+func Clients(w io.Writer, cs []hive.Client, format string) error {
+	return rows(w, format, cs, clientHead, clientRows(cs))
 }
 
 var brokerHead = []string{"Broker", "Transport", "Policy", "Sessions", "Refused", "Clients", "Versions", "Published", "Delivered", "Worst"}
@@ -319,6 +352,11 @@ func brokerRows(bs []hive.Broker) [][]string {
 			fmt.Sprint(b.Published), fmt.Sprint(b.Delivered), orDash(b.Worst)})
 	}
 	return out
+}
+
+// Brokers writes one line per broker.
+func Brokers(w io.Writer, bs []hive.Broker, format string) error {
+	return rows(w, format, bs, brokerHead, brokerRows(bs))
 }
 
 func sortedKeys(m map[string]int) []string {
