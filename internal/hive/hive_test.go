@@ -592,3 +592,38 @@ func TestFloodAndSize(t *testing.T) {
 		t.Fatal(cd.Peak)
 	}
 }
+
+func TestQoSAndKeepAlive(t *testing.T) {
+	l := newLab(t, Options{})
+	// QoS 1 and 2 left open when the connection drops.
+	c := l.open("192.0.2.100", broker, mqtt.V311)
+	c.up(connect("arm-100", "arm", false, 20, mqtt.V311)).down(ack(0))
+	c.up(pub("arm/100/pos", 1, false, 1, "a"), pub("arm/100/pos", 2, false, 2, "b"), pub("arm/100/pos", 2, false, 3, "c"))
+	c.down(simple(mqtt.TypePubRec, 2), simple(mqtt.TypePubRec, 3)).up(simple(mqtt.TypePubRel, 2), simple(mqtt.TypePubRel, 3)).down(simple(mqtt.TypePubComp, 2))
+	c.down(pub("arm/100/goal", 1, false, 9, "x"))
+	c.wait(40*time.Second).close(false, packet.RST)
+	// An old client with no keep alive, and a session still open at the end.
+	o := l.open("192.0.2.101", broker, mqtt.V31)
+	o.up(connect("legacy", "old", false, 0, mqtt.V31)).down(ack(0)).up(pub("legacy/x", 1, false, 4, "1"))
+	o.wait(10 * time.Second).up(simple(mqtt.TypePingReq, 0))
+	// A broker that refuses a QoS 2 message in version 5 ends the exchange.
+	v := l.open("192.0.2.102", broker, mqtt.V5)
+	v.up(connect("v5", "v", false, 30, mqtt.V5)).down(ack(0)).up(pub("v5/x", 2, false, 1, "1")).down(mqtt.Packet{Type: mqtt.TypePubRec, ID: 1, Code: 0x87})
+	v.up(simple(mqtt.TypeDisconnect, 0))
+	fs := l.h.Findings()
+	got := codes(fs)
+	if !slices.Equal(got["qos-unfinished"], []string{"arm-100", "legacy"}) || !slices.Equal(got["keepalive-missed"], []string{"arm-100"}) ||
+		!slices.Equal(got["old-protocol"], []string{"legacy"}) || !slices.Equal(got["no-keepalive"], []string{"legacy"}) {
+		t.Fatalf("%v", got)
+	}
+	if q := find(t, fs, "qos-unfinished"); q.Detail != "left 3 messages unacknowledged when 1 session ended" {
+		t.Fatal(q.Detail)
+	}
+	if k := find(t, fs, "keepalive-missed"); k.Detail != "went silent for 40s with a keep alive of 20s before reset by broker" {
+		t.Fatal(k.Detail)
+	}
+	d, _ := l.h.Session("s1")
+	if d.Unfinished != 3 || d.Silence != 40 {
+		t.Fatalf("%+v", d)
+	}
+}
