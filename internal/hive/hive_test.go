@@ -1,0 +1,256 @@
+package hive
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/betulaydurmuss/hivemoth/internal/mqtt"
+	"github.com/betulaydurmuss/hivemoth/internal/packet"
+	"github.com/betulaydurmuss/hivemoth/internal/pcap"
+)
+
+var t0 = time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+
+const broker = "192.0.2.10:1883"
+
+// lab plays TCP connections into an analysis.
+type lab struct {
+	t    *testing.T
+	h    *Hive
+	at   time.Time
+	port uint16
+}
+
+func newLab(t *testing.T, opt Options) *lab {
+	return &lab{t: t, h: New(opt), at: t0, port: 50000}
+}
+
+func ap(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+
+func (l *lab) send(src, dst netip.AddrPort, seq, ack uint32, flags packet.Flags, payload []byte) {
+	l.t.Helper()
+	p, err := packet.Decode(pcap.LinkRaw, packet.IP(packet.Segment{Src: src, Dst: dst, Seq: seq, Ack: ack, Flags: flags, Payload: payload}))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.h.Add(p, l.at)
+}
+
+// tcp is one connection of the lab.
+type tcp struct {
+	l      *lab
+	c, b   netip.AddrPort
+	cs, bs uint32
+	v      uint8
+}
+
+// open makes the TCP handshake from a client to a broker.
+func (l *lab) open(client, brk string, v uint8) *tcp {
+	l.t.Helper()
+	l.port++
+	c := &tcp{l: l, c: netip.AddrPortFrom(netip.MustParseAddr(client), l.port), b: ap(brk), cs: 1000, bs: 900000, v: v}
+	l.send(c.c, c.b, c.cs, 0, packet.SYN, nil)
+	l.send(c.b, c.c, c.bs, c.cs+1, packet.SYN|packet.ACK, nil)
+	c.cs++
+	c.bs++
+	return c
+}
+
+// raw sends bytes one way, in segments of at most 1400 bytes.
+func (c *tcp) raw(fromClient bool, b []byte) *tcp {
+	c.l.t.Helper()
+	for len(b) > 0 {
+		k := min(1400, len(b))
+		if fromClient {
+			c.l.send(c.c, c.b, c.cs, c.bs, packet.PSH|packet.ACK, b[:k])
+			c.cs += uint32(k) //nolint:gosec // small
+		} else {
+			c.l.send(c.b, c.c, c.bs, c.cs, packet.PSH|packet.ACK, b[:k])
+			c.bs += uint32(k) //nolint:gosec // small
+		}
+		b = b[k:]
+	}
+	return c
+}
+
+func (c *tcp) marshal(ps []mqtt.Packet) []byte {
+	var b []byte
+	for _, p := range ps {
+		b = append(b, mqtt.Marshal(p, c.v)...)
+	}
+	return b
+}
+
+func (c *tcp) up(ps ...mqtt.Packet) *tcp   { c.l.t.Helper(); return c.raw(true, c.marshal(ps)) }
+func (c *tcp) down(ps ...mqtt.Packet) *tcp { c.l.t.Helper(); return c.raw(false, c.marshal(ps)) }
+
+func (c *tcp) wait(d time.Duration) *tcp {
+	c.l.at = c.l.at.Add(d)
+	return c
+}
+
+// close ends the connection from one side with FIN or RST.
+func (c *tcp) close(fromClient bool, f packet.Flags) {
+	c.l.t.Helper()
+	if fromClient {
+		c.l.send(c.c, c.b, c.cs, c.bs, f|packet.ACK, nil)
+	} else {
+		c.l.send(c.b, c.c, c.bs, c.cs, f|packet.ACK, nil)
+	}
+	c.l.at = c.l.at.Add(100 * time.Millisecond)
+}
+
+func connect(id, user string, password bool, keepAlive uint16, v uint8) mqtt.Packet {
+	proto := "MQTT"
+	if v == mqtt.V31 {
+		proto = "MQIsdp"
+	}
+	return mqtt.Packet{Type: mqtt.TypeConnect, Connect: &mqtt.Connect{Protocol: proto, Level: v, Clean: true, KeepAlive: keepAlive, ClientID: id,
+		HasUsername: user != "", Username: user, HasPassword: password, Password: "example-only"}}
+}
+
+func ack(code uint8) mqtt.Packet { return mqtt.Packet{Type: mqtt.TypeConnAck, Code: code} }
+
+func pub(topic string, qos uint8, retain bool, id uint16, payload string) mqtt.Packet {
+	return mqtt.Packet{Type: mqtt.TypePublish, Topic: topic, QoS: qos, Retain: retain, ID: id, Payload: []byte(payload)}
+}
+
+func subscribe(id uint16, filters ...string) mqtt.Packet {
+	p := mqtt.Packet{Type: mqtt.TypeSubscribe, ID: id}
+	for _, f := range filters {
+		p.Filters = append(p.Filters, mqtt.Filter{Topic: f, QoS: 1})
+	}
+	return p
+}
+
+func suback(id uint16, codes ...uint8) mqtt.Packet {
+	return mqtt.Packet{Type: mqtt.TypeSubAck, ID: id, Codes: codes}
+}
+
+func simple(t uint8, id uint16) mqtt.Packet { return mqtt.Packet{Type: t, ID: id} }
+
+func codes(fs []Finding) map[string][]string {
+	m := map[string][]string{}
+	for _, f := range fs {
+		m[f.Code] = append(m[f.Code], f.Subject)
+	}
+	return m
+}
+
+func find(t *testing.T, fs []Finding, code string) Finding {
+	t.Helper()
+	for _, f := range fs {
+		if f.Code == code {
+			return f
+		}
+	}
+	t.Fatalf("no %s in %v", code, codes(fs))
+	return Finding{}
+}
+
+// sensor plays a well-behaved sensor: it connects with a user name,
+// subscribes to its command topic, publishes readings and disconnects.
+func sensor(l *lab, addr, id string) {
+	c := l.open(addr, broker, mqtt.V311)
+	c.up(connect(id, "sensor", false, 60, mqtt.V311)).wait(5 * time.Millisecond).down(ack(0))
+	c.up(subscribe(1, "site/hall1/"+id+"/cmd")).down(suback(1, 1))
+	for i := range 3 {
+		c.wait(10 * time.Second).up(pub("site/hall1/"+id+"/temp", 0, false, 0, `{"c":21.`+string(rune('0'+i))+`}`))
+	}
+	c.up(pub("site/hall1/"+id+"/status", 1, true, 2, "online")).down(simple(mqtt.TypePubAck, 2))
+	c.down(pub("site/hall1/"+id+"/cmd", 0, false, 0, "calibrate"))
+	c.wait(10 * time.Second).up(simple(mqtt.TypePingReq, 0)).down(simple(mqtt.TypePingResp, 0))
+	c.up(simple(mqtt.TypeDisconnect, 0)).close(true, packet.FIN)
+}
+
+func TestCleanSession(t *testing.T) {
+	l := newLab(t, Options{})
+	sensor(l, "192.0.2.21", "sensor-21")
+	h := l.h
+	if fs := h.Findings(); len(fs) != 0 {
+		t.Fatalf("%+v", fs)
+	}
+	s := h.Summary()
+	if s.Sessions != 1 || s.Accepted != 1 || s.Clients != 1 || s.Brokers != 1 || s.Topics != 3 || s.Published != 4 || s.Delivered != 1 ||
+		s.Retained != 1 || s.Versions["3.1.1"] != 1 || s.MQTTFrames != s.Frames || !slices.Equal(s.Networks, []string{"192.0.2.0/24"}) || s.Duration < 40 {
+		t.Fatalf("%+v", s)
+	}
+	ss := h.Sessions()
+	if len(ss) != 1 || ss[0].ID != "s1" || ss[0].Client != "sensor-21" || ss[0].State != "accepted" || ss[0].Ended != "client disconnected" ||
+		ss[0].Published != 4 || ss[0].Delivered != 1 || ss[0].Filters != 1 || ss[0].Username != "sensor" || ss[0].KeepAlive != 60 || ss[0].Up == 0 || ss[0].Down == 0 {
+		t.Fatalf("%+v", ss)
+	}
+	d, ok := h.Session("s1")
+	if !ok || d.ClientID != "sensor-21" || d.Password || d.Pings != 1 || d.Unfinished != 0 || d.Setup <= 0 ||
+		len(d.Subscriptions) != 1 || d.Subscriptions[0].Granted != "QoS 1" || len(d.Events) != 13 || d.Events[0].Type != "CONNECT" ||
+		!strings.Contains(d.Events[0].Note, `client id "sensor-21", keep alive 60s, user sensor`) || d.Events[1].Note != "accepted" || d.Events[3].Note != "QoS 1" {
+		t.Fatalf("%+v", d)
+	}
+	for _, id := range []string{"", "x", "s0", "s2"} {
+		if _, ok := h.Session(id); ok {
+			t.Fatal(id)
+		}
+	}
+	ts := h.Topics()
+	if len(ts) != 3 || ts[0].Name != "site/hall1/sensor-21/cmd" || ts[0].Delivered != 1 || ts[0].Published != 0 || !slices.Equal(ts[0].Readers, []string{"sensor-21"}) {
+		t.Fatalf("%+v", ts)
+	}
+	td, ok := h.Topic("site/hall1/sensor-21/temp")
+	if !ok || td.Published != 3 || td.QoS != [3]int{3, 0, 0} || td.MinSize != 10 || td.AvgSize != 10 || !slices.Equal(td.Topic.Writers, []string{"sensor-21"}) ||
+		len(td.Samples) != 3 || td.Samples[0].Preview != `{"c":21.2}` || !td.Samples[0].Text || td.Peak != 1 || len(td.Series.Counts) == 0 {
+		t.Fatalf("%+v", td)
+	}
+	if _, ok := h.Topic("nope"); ok {
+		t.Fatal("topic")
+	}
+	cs := h.Clients()
+	if len(cs) != 1 || cs[0].ID != "sensor-21" || !cs[0].Local || cs[0].Topics != 2 || !slices.Equal(cs[0].Filters, []string{"site/hall1/sensor-21/cmd"}) {
+		t.Fatalf("%+v", cs)
+	}
+	cd, ok := h.Client("sensor-21")
+	if !ok || len(cd.Wrote) != 2 || cd.Wrote[0].Key != "site/hall1/sensor-21/temp" || cd.Peak != 2 || len(cd.Recent) != 1 {
+		t.Fatalf("%+v", cd)
+	}
+	if _, ok := h.Client("nobody"); ok {
+		t.Fatal("client")
+	}
+	bs := h.Brokers()
+	if len(bs) != 1 || bs[0].Addr != broker || !bs[0].Local || !bs[0].Known || bs[0].TLS || bs[0].Clients != 1 || bs[0].Published != 4 {
+		t.Fatalf("%+v", bs)
+	}
+	bd, ok := h.Broker(ap("[::ffff:192.0.2.10]:1883"))
+	if !ok || len(bd.Clients) != 1 || bd.Clients[0].Key != "sensor-21" {
+		t.Fatalf("%+v", bd)
+	}
+	if _, ok := h.Broker(ap("192.0.2.10:1884")); ok {
+		t.Fatal("broker")
+	}
+	a := h.Activity()
+	sum := func(xs []int) int {
+		n := 0
+		for _, x := range xs {
+			n += x
+		}
+		return n
+	}
+	if a.Step != 1 || sum(a.Published) != 4 || sum(a.Delivered) != 1 || sum(a.Connects) != 1 || sum(a.Refused) != 0 {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func TestEmpty(t *testing.T) {
+	h := New(Options{})
+	s := h.Summary()
+	if s.Sessions != 0 || len(s.Networks) != 0 || s.Duration != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if len(h.Sessions()) != 0 || len(h.Topics()) != 0 || len(h.Clients()) != 0 || len(h.Brokers()) != 0 || len(h.Findings()) != 0 {
+		t.Fatal("not empty")
+	}
+	if a := h.Activity(); len(a.Published) != 0 {
+		t.Fatalf("%+v", a)
+	}
+}
