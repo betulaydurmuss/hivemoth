@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hivemoth</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<aside class="rail">
+  <a class="brand" href="#/overview" data-page="overview">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="b1" d="M12 2.5l4.3 2.5v5L12 12.5 7.7 10V5z"/><path class="b2" d="M7.4 10.6l4.3 2.5v5l-4.3 2.5-4.3-2.5v-5z"/><path class="b3" d="M16.6 10.6l4.3 2.5v5l-4.3 2.5-4.3-2.5v-5z"/></svg>
+    <span>hivemoth</span>
+  </a>
+  <label class="pick">
+    <span class="pick-label">Capture <span id="conn" class="conn" title="connecting"></span></span>
+    <select id="capture-pick" aria-label="Capture"></select>
+  </label>
+  <nav aria-label="Pages">
+    <p class="group">Traffic</p>
+    <a href="#/overview" data-page="overview">Overview</a>
+    <a href="#/topics" data-page="topics">Topics</a>
+    <a href="#/clients" data-page="clients">Clients</a>
+    <a href="#/brokers" data-page="brokers">Brokers</a>
+    <a href="#/sessions" data-page="sessions">Sessions</a>
+    <a href="#/findings" data-page="findings">Findings <span id="nav-bad" class="count"></span></a>
+    <p class="group">Setup</p>
+    <a href="#/policy" data-page="policy">Policy</a>
+    <a href="#/captures" data-page="captures">Captures</a>
+    <a href="#/about" data-page="about">About</a>
+  </nav>
+  <p class="rail-foot">Reads captures only. Sends nothing.</p>
+</aside>
+<main id="page" tabindex="-1"></main>
+</body>
+</html>
