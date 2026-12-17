@@ -205,6 +205,7 @@ func Frames() []Frame {
 	g.hall1()
 	g.hall2()
 	g.controller()
+	g.problems()
 	return g.frames()
 }
 
@@ -338,4 +339,99 @@ func (g *gen) controller() {
 			}
 		}
 	}
+}
+
+// problems is everything the demo is there to show.
+func (g *gen) problems() {
+	// Someone guesses passwords.
+	users := []string{"admin", "root", "mqtt", "guest", "admin", "test", "user", "pi", "admin"}
+	for i, u := range users {
+		at := 200 + float64(i)*2.5
+		c := g.login(at, guesser, plain, mqtt.V311, fmt.Sprintf("mqtt-%04x", g.rng.IntN(1<<16)), u, true, 60, 4)
+		c.close(at+0.01, false, packet.FIN)
+	}
+
+	// A label printer with an old password.
+	for _, at := range []float64{40, 340} {
+		c := g.login(at, printer, plain, mqtt.V311, "label-printer", "printer", true, 60, 5)
+		c.close(at+0.01, false, packet.FIN)
+	}
+
+	// A test client without a user name.
+	t := g.login(90, tester, plain, mqtt.V311, "", "", false, 60, 0)
+	t.publish(90.5, pub("test/hello", 0, false, 0, "hello"))
+	t.upP(91, simple(mqtt.TypeDisconnect, 0))
+	t.close(91.01, true, packet.FIN)
+
+	// The twin of sensor 3, from outside.
+	tw := g.login(300, twin, plain, mqtt.V311, "sensor-hall1-03", "sensor", false, 60, 0)
+	tw.publish(301, pub("site/hall1/sensor-hall1-03/temp", 0, false, 0, `{"c":85.0}`))
+	tw.publish(302, pub("site/hall1/sensor-hall1-03/temp", 0, false, 0, `{"c":91.0}`))
+	tw.upP(304, simple(mqtt.TypeDisconnect, 0))
+	tw.close(304.01, true, packet.FIN)
+
+	// A maintenance laptop sends a retained stop to line 1.
+	s5 := g.login(420, maint, plain, mqtt.V311, "maint-laptop", "maint", false, 60, 0)
+	s5.publish(420.2, pub("cmd/line1/stop", 1, true, 1, "now"))
+	s5.upP(421, simple(mqtt.TypeDisconnect, 0))
+	s5.close(421.01, true, packet.FIN)
+
+	// A gateway that reports to a cloud broker.
+	gw := g.login(20, gateway, cloud, mqtt.V311, "gateway-36", "gw36", false, 120, 0)
+	for at := 25.0; at < 600; at += 60 {
+		gw.publish(at, pub("gw/36/telemetry", 0, false, 0, fmt.Sprintf(`{"uptime":%d,"site":"plant-a"}`, int(at))))
+	}
+
+	// A vibration sensor in a loop.
+	vb := g.login(5, vib, plain, mqtt.V311, "vibration-07", "sensor", false, 60, 0)
+	for at := 15.0; at < 600; at += 15 {
+		vb.publish(at, pub("site/hall1/press-07/vib", 0, false, 0, `{"g":0.12}`))
+	}
+	for s := range 3 {
+		for i := range 80 {
+			vb.publish(250+float64(s)+float64(i)*0.012, pub("site/hall1/press-07/vib", 0, false, 0, fmt.Sprintf(`{"g":%.2f}`, 3+g.rng.Float64())))
+		}
+	}
+
+	// A camera with snapshots too large.
+	cam := g.login(8, camera, plain, mqtt.V311, "cam-12", "cam", false, 60, 0)
+	for _, at := range []float64{150, 450} {
+		img := make([]byte, 300<<10)
+		img[0], img[1], img[2] = 0xff, 0xd8, 0xff
+		cam.publish(at, mqtt.Packet{Type: mqtt.TypePublish, Topic: "cam/12/snapshot", QoS: 1, ID: uint16(at), Payload: img}) //nolint:gosec // small
+	}
+	for at := 30.0; at < 600; at += 30 {
+		cam.publish(at+0.5, pub("cam/12/state", 0, false, 0, "recording"))
+	}
+
+	// A robot arm whose QoS 2 exchange never finishes.
+	a := g.login(60, arm, plain, mqtt.V5, "arm-04", "arm", false, 30, 0)
+	for i, at := 0, 70.0; at < 380; i, at = i+1, at+20 {
+		id := uint16(i + 1) //nolint:gosec // small
+		a.upP(at, pub("arm/4/pos", 2, false, id, fmt.Sprintf(`{"x":%d,"y":%d}`, 100+i, 200-i)))
+		a.downP(at+0.002, simple(mqtt.TypePubRec, id))
+		a.upP(at+0.004, simple(mqtt.TypePubRel, id))
+		if at < 360 {
+			a.downP(at+0.006, simple(mqtt.TypePubComp, id))
+		}
+	}
+	a.close(370.5, false, packet.RST)
+
+	// A door controller that goes quiet.
+	d := g.login(30, door, plain, mqtt.V311, "door-08", "door", false, 30, 0)
+	for at := 40.0; at <= 100; at += 20 {
+		d.publish(at, pub("site/hall1/door-08/state", 0, false, 0, "closed"))
+	}
+	d.close(160, false, packet.FIN)
+
+	// An old PLC.
+	p := g.login(6, plc, plain, mqtt.V31, "legacy-plc", "plc", false, 0, 0)
+	for at := 50.0; at < 600; at += 50 {
+		p.publish(at, pub("site/hall1/plc/counter", 0, false, 0, fmt.Sprint(int(at)*3)))
+	}
+
+	// Garbage on the MQTT port.
+	j := g.open(350, junk, plain, mqtt.V311)
+	j.send(350.01, true, []byte{0x10, 0x0d, 0, 4, 'M', 'Q', 'T', 'T', 4, 1, 0, 60, 0, 0, 0})
+	j.close(350.05, false, packet.RST)
 }
