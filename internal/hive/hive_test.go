@@ -254,3 +254,60 @@ func TestEmpty(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+// seg sends one client segment at an offset from the current sequence
+// number, without moving it.
+func (c *tcp) seg(off uint32, b []byte) {
+	c.l.t.Helper()
+	c.l.send(c.c, c.b, c.cs+off, c.bs, packet.PSH|packet.ACK, b)
+}
+
+func TestReassembly(t *testing.T) {
+	l := newLab(t, Options{})
+	c := l.open("192.0.2.30", broker, mqtt.V311)
+	hello := mqtt.Marshal(connect("cam-30", "cam", false, 30, mqtt.V311), mqtt.V311)
+	// The second half first, then the first half twice.
+	c.seg(10, hello[10:])
+	c.seg(0, hello[:10])
+	c.seg(0, hello[:10])
+	c.cs += uint32(len(hello))
+	c.down(ack(0))
+	// A packet split across segments, with an overlapping retransmission.
+	p := mqtt.Marshal(pub("cam/30/state", 0, false, 0, "recording"), mqtt.V311)
+	c.seg(0, p[:5])
+	c.seg(3, p[3:])
+	c.cs += uint32(len(p))
+	// A frame larger than hivemoth reads whole, then one more message.
+	big := pub("cam/30/frame", 1, false, 7, strings.Repeat("x", 300000))
+	c.up(big, pub("cam/30/state", 0, false, 0, "idle")).down(simple(mqtt.TypePubAck, 7))
+	c.close(false, packet.RST)
+	h := l.h
+	td, ok := h.Topic("cam/30/frame")
+	if !ok || td.Published != 1 || td.MaxSize != 300000 || td.Samples[0].Size != 300000 {
+		t.Fatalf("%+v", td)
+	}
+	st, _ := h.Topic("cam/30/state")
+	if st.Published != 2 || st.Samples[0].Preview != "idle" {
+		t.Fatalf("%+v", st)
+	}
+	ss := h.Sessions()
+	if len(ss) != 1 || ss[0].Ended != "reset by broker" || ss[0].Published != 3 {
+		t.Fatalf("%+v", ss)
+	}
+
+	// A gap that never closes: the rest of the stream is not read.
+	g := l.open("192.0.2.31", broker, mqtt.V311)
+	g.up(connect("cam-31", "cam", false, 30, mqtt.V311)).down(ack(0))
+	one := mqtt.Marshal(pub("cam/31/state", 0, false, 0, "x"), mqtt.V311)
+	for i := range maxPending + 1 {
+		g.seg(uint32(1000+i*len(one)), one) //nolint:gosec // small
+	}
+	g.cs += 1000
+	g.up(pub("cam/31/state", 0, false, 0, "late"))
+	if _, ok := h.Topic("cam/31/state"); ok {
+		t.Fatal("read past a gap")
+	}
+	if s := h.Summary(); s.Sessions != 2 || s.Malformed != 0 {
+		t.Fatalf("%+v", s)
+	}
+}
