@@ -155,3 +155,43 @@ func TestSubscribeCoalesces(t *testing.T) {
 	default:
 	}
 }
+
+func TestConcurrentReaders(t *testing.T) {
+	s := NewSet(demoOptions(t))
+	c := s.Add("live", "demo")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		demo.Replay(ctx, 400, c.Add)
+	}()
+	deadline := time.After(3 * time.Second)
+	for {
+		v := c.View()
+		for _, x := range v.Clients {
+			c.Client(x.ID)
+		}
+		for _, x := range v.Brokers {
+			c.Broker(netip.MustParseAddrPort(x.Addr))
+		}
+		for _, x := range v.Topics {
+			c.Topic(x.Name)
+		}
+		if len(v.Sessions) > 0 {
+			c.Session(v.Sessions[len(v.Sessions)-1].ID)
+		}
+		c.Learn()
+		_ = s.Infos()
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			return
+		case <-done:
+			return
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
