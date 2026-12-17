@@ -1,0 +1,111 @@
+package demo
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/betulaydurmuss/hivemoth/internal/hive"
+	"github.com/betulaydurmuss/hivemoth/internal/packet"
+	"github.com/betulaydurmuss/hivemoth/internal/pcap"
+	"github.com/betulaydurmuss/hivemoth/internal/policy"
+)
+
+func run(t *testing.T, withPolicy bool) *hive.Hive {
+	t.Helper()
+	var o hive.Options
+	if withPolicy {
+		p, err := policy.Load(strings.NewReader(Policy), "demo.policy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Policy = p
+	}
+	h := hive.New(o)
+	for _, f := range Frames() {
+		p, err := packet.Decode(pcap.LinkEthernet, f.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Add(p, Start.Add(f.At))
+	}
+	return h
+}
+
+func found(h *hive.Hive) map[string][]string {
+	m := map[string][]string{}
+	for _, f := range h.Findings() {
+		m[f.Code] = append(m[f.Code], f.Subject)
+	}
+	return m
+}
+
+func TestEveryCheckIsFound(t *testing.T) {
+	got := found(run(t, true))
+	for _, c := range hive.Checks {
+		if len(got[c.Code]) == 0 {
+			t.Errorf("%s not found", c.Code)
+		}
+	}
+	want := map[string][]string{
+		"unauthorized-publish":  {"sensor-hall1-03", "maint-laptop"},
+		"plaintext-credentials": {"hmi-panel-1"},
+		"password-guessing":     {"198.51.100.66"},
+		"session-takeover":      {"sensor-hall1-03"},
+		"anonymous-session":     {"192.0.2.34"},
+		"auth-refused":          {"192.0.2.33"},
+		"wildcard-subscribe":    {"historian"},
+		"outside-client":        {"vendor-remote", "sensor-hall1-03"},
+		"unknown-broker":        {"203.0.113.50:1883"},
+		"unexpected-retain":     {"cmd/line1/stop"},
+		"publish-flood":         {"vibration-07"},
+		"oversized-payload":     {"cam/12/snapshot"},
+		"qos-unfinished":        {"arm-04"},
+		"keepalive-missed":      {"door-08"},
+		"malformed":             {"192.0.2.41"},
+		"subscribe-refused":     {"dash-ops"},
+		"old-protocol":          {"legacy-plc"},
+		"no-keepalive":          {"legacy-plc"},
+	}
+	for code, subjects := range want {
+		if !slices.Equal(got[code], subjects) {
+			t.Errorf("%s: %v", code, got[code])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestPicture(t *testing.T) {
+	h := run(t, true)
+	s := h.Summary()
+	if s.TLSSessions != 6 || s.Brokers != 3 || s.Malformed != 1 || s.Refused != 11 || s.Bad != 5 || s.Versions["3.1"] != 1 || s.Versions["5.0"] != 4 ||
+		s.Published < 800 || s.Delivered < 1800 || s.Duration < 590 || !slices.Equal(s.Networks, []string{"192.0.2.0/24"}) {
+		t.Fatalf("%+v", s)
+	}
+	td, ok := h.Topic("site/hall1/sensor-hall1-03/temp")
+	if !ok || len(td.Topic.Writers) != 1 || len(td.Readers) != 4 {
+		t.Fatalf("%+v", td)
+	}
+	speed, ok := h.Topic("cmd/line1/speed")
+	if !ok || speed.Published != 19 || speed.QoS[1] != 19 || speed.Delivered != 19 {
+		t.Fatalf("%+v", speed)
+	}
+	cd, ok := h.Client("vibration-07")
+	if !ok || cd.Peak != 80 || cd.Worst != hive.Warn {
+		t.Fatalf("%+v", cd)
+	}
+	tw, _ := h.Client("sensor-hall1-03")
+	if len(tw.Addrs) != 2 || tw.Sessions != 3 || tw.Worst != hive.Bad {
+		t.Fatalf("%+v", tw)
+	}
+	bs := h.Brokers()
+	if bs[0].Addr != "192.0.2.10:1883" || !bs[0].Known || bs[1].Addr != "192.0.2.10:8883" || bs[1].TLSSessions != 6 || bs[2].Known {
+		t.Fatalf("%+v", bs)
+	}
+	a := h.Activity()
+	if a.Step != 1 || len(a.Published) < 600 {
+		t.Fatalf("%v", a.Step)
+	}
+}
