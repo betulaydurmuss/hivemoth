@@ -314,3 +314,12 @@ func TestStream(t *testing.T) {
 		t.Fatalf("events %v beat %v", events, beat)
 	}
 }
+
+func TestSafeName(t *testing.T) {
+	cases := map[string]string{"": "capture", "a b.pcap": "a_b.pcap", `..\..\x.pcap`: "x.pcap", "/": "capture", strings.Repeat("a", 100): strings.Repeat("a", 80)}
+	for in, want := range cases {
+		if got := safeName(in); got != want {
+			t.Errorf("safeName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
