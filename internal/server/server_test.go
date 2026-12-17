@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -248,5 +249,44 @@ func TestPolicyCheck(t *testing.T) {
 	}
 	if code, _ := post(t, srv.URL+"/api/policy/check", bytes.Repeat([]byte("#"), 70<<10)); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("long body: %d", code)
+	}
+}
+
+func TestStream(t *testing.T) {
+	srv, set := newTest(t, "", 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/stream", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatal(resp.Header.Get("Content-Type"))
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	var events []string
+	beat := false
+	added := false
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "event: ") {
+			events = append(events, strings.TrimPrefix(line, "event: "))
+			if !added {
+				added = true
+				set.Add("second", "x")
+			}
+		}
+		if strings.HasPrefix(line, ": beat") {
+			beat = true
+		}
+		if len(events) >= 2 && beat {
+			break
+		}
+	}
+	if len(events) < 2 || events[0] != "hello" || events[1] != "captures" || !beat {
+		t.Fatalf("events %v beat %v", events, beat)
 	}
 }
