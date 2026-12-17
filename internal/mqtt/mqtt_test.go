@@ -201,3 +201,36 @@ func TestMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestTopics(t *testing.T) {
+	for _, c := range []struct {
+		filter, topic string
+		want          bool
+	}{
+		{"site/+/temp", "site/hall1/temp", true},
+		{"site/+/temp", "site/hall1/hum", false},
+		{"site/#", "site/hall1/temp", true},
+		{"site/#", "site", true},
+		{"#", "site/hall1", true},
+		{"#", "$SYS/broker/uptime", false},
+		{"+/broker/uptime", "$SYS/broker/uptime", false},
+		{"$SYS/#", "$SYS/broker/uptime", true},
+		{"site/hall1", "site/hall1/temp", false},
+		{"site/hall1/temp", "site/hall1", false},
+		{"site/+", "site/hall1/temp", false},
+	} {
+		if got := Match(c.filter, c.topic); got != c.want {
+			t.Errorf("Match(%q, %q) = %v", c.filter, c.topic, got)
+		}
+	}
+	for f, want := range map[string]bool{"a/b": true, "a/+/c": true, "#": true, "a/#": true, "": false, "a/#/b": false, "a+/b": false, "a/b#": false, "\xff": false} {
+		if ValidFilter(f) != want {
+			t.Errorf("ValidFilter(%q)", f)
+		}
+	}
+	for f, want := range map[string]bool{"#": true, "+/#": true, "$SYS/#": true, "$SYS/broker/#": true, "site/#": false, "$SYS/broker/uptime": false} {
+		if Wildcard(f) != want {
+			t.Errorf("Wildcard(%q)", f)
+		}
+	}
+}
