@@ -109,3 +109,16 @@ func TestPicture(t *testing.T) {
 		t.Fatalf("%v", a.Step)
 	}
 }
+
+func TestPolicyNamesTheDemo(t *testing.T) {
+	p, err := policy.Load(strings.NewReader(Policy), "demo.policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Brokers) != 2 || len(p.Writers) != 2 || p.MaxRate != 40 || p.MaxPayload != 128<<10 {
+		t.Fatalf("%+v", p)
+	}
+	if ok, _ := p.MayWrite("cmd/line1/speed", ctlHost); !ok {
+		t.Fatal("the controller may not write")
+	}
+}
