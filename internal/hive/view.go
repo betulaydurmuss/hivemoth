@@ -1145,6 +1145,39 @@ func (h *Hive) derive() []Finding {
 		add(code, KindHost, a, detail, distinct(refused, clientKey), len(refused), first, last)
 	}
 
+	// Brokers.
+	if pol != nil && len(pol.Brokers) > 0 {
+		order, m, tlsN := h.brokerGroups()
+		for _, k := range order {
+			ap := netip.MustParseAddrPort(k)
+			if pol.KnownBroker(ap) {
+				continue
+			}
+			g := m[k]
+			var first, last time.Time
+			var clients []string
+			if len(g) > 0 {
+				first, last = span(g)
+				clients = distinct(g, clientAddr)
+			}
+			for _, c := range h.tlsConns {
+				if c.ends[1-max(c.client, 0)] == ap {
+					if first.IsZero() || c.first.Before(first) {
+						first = c.first
+					}
+					if c.last.After(last) {
+						last = c.last
+					}
+					if a := c.ends[max(c.client, 0)].Addr().String(); !slices.Contains(clients, a) {
+						clients = append(clients, a)
+					}
+				}
+			}
+			add("unknown-broker", KindBroker, k, fmt.Sprintf("took %s from %s", plural(len(g)+tlsN[k], "connection"), list(clients, 3)),
+				clients, len(g)+tlsN[k], first, last)
+		}
+	}
+
 	order := map[string]int{}
 	for i, c := range Checks {
 		order[c.Code] = i
