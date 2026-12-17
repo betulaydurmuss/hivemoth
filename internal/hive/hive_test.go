@@ -676,3 +676,26 @@ func TestMalformed(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+func TestLimits(t *testing.T) {
+	l := newLab(t, Options{MaxConns: 3, MaxSessions: 2, MaxTopics: 2, MaxEvents: 3, MaxFindings: 1, MaxSeconds: 1})
+	for i := range 4 {
+		c := l.open("192.0.2.13"+string(rune('0'+i)), broker, mqtt.V311)
+		c.up(connect("", "", false, 0, mqtt.V311)).down(ack(0))
+		c.up(pub("t/"+string(rune('a'+i)), 0, false, 0, "1"), pub("t/"+string(rune('a'+i)), 0, false, 0, "2"))
+		c.wait(2 * time.Second).up(pub("t/a", 0, false, 0, "3"))
+	}
+	h := l.h
+	s := h.Summary()
+	if s.Sessions != 2 || s.Topics != 2 || s.Dropped < 3 || s.Bad+s.Warn+s.Info != 1 {
+		t.Fatalf("%+v", s)
+	}
+	d, _ := h.Session("s1")
+	if len(d.Events) != 3 || d.Omitted != 2 {
+		t.Fatalf("%+v", d)
+	}
+	td, _ := h.Topic("t/a")
+	if td.Peak != 2 || td.Published != 4 {
+		t.Fatalf("%+v", td)
+	}
+}
