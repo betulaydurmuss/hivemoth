@@ -172,6 +172,42 @@ func TestNoMQTT(t *testing.T) {
 	}
 }
 
+func TestLearnAndPolicy(t *testing.T) {
+	file, pol := demoFiles(t)
+	code, out, stderr := call("learn", file)
+	if code != 0 || !strings.Contains(out, "broker 192.0.2.10:1883 192.0.2.10:8883 203.0.113.50:1883") || !strings.Contains(out, "writer cmd/# 192.0.2.20/32 192.0.2.44/32") ||
+		!strings.Contains(stderr, "left out hmi-panel-1: password sent without TLS") || !strings.Contains(out, "network 192.0.2.0/24") {
+		t.Fatalf("%d\n%s\n%s", code, out, stderr)
+	}
+	learned := filepath.Join(t.TempDir(), "learned.policy")
+	if code, out, _ := call("learn", "-o", learned, file); code != 0 || !strings.Contains(out, "3 brokers and") {
+		t.Fatal(out)
+	}
+	// A learned policy reads back.
+	if code, out, _ := call("policy", "-check", learned); code != 0 || !strings.Contains(out, "learned.policy: 1 network, 3 brokers,") {
+		t.Fatal(out)
+	}
+	if code, out, _ := call("policy", "-example"); code != 0 || out != demo.Policy {
+		t.Fatal(out)
+	}
+	want := "demo.policy: 1 network, 2 brokers, 2 writers; anonymous sessions flagged, passwords without TLS flagged; at most 40 publishes a second and 128KiB a payload."
+	if code, out, _ := call("policy", "-check", pol); code != 0 || !strings.Contains(out, want) {
+		t.Fatal(out)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.policy")
+	_ = os.WriteFile(bad, []byte("network 192.0.2.0/24\nmax-rate loud\n"), 0o600)
+	if code, _, stderr := call("policy", "-check", bad); code != 1 || !strings.Contains(stderr, "bad.policy:2") {
+		t.Fatal(stderr)
+	}
+	// Nothing to learn from a capture with nothing in it.
+	empty := filepath.Join(t.TempDir(), "empty.pcap")
+	data, _ := os.ReadFile(file)
+	_ = os.WriteFile(empty, data[:24], 0o600)
+	if code, _, stderr := call("learn", empty); code != 1 || !strings.Contains(stderr, "nothing to learn") {
+		t.Fatal(stderr)
+	}
+}
+
 func TestDemo(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "d.pcap")
 	code, stdout, _ := call("demo", "-o", out)
@@ -215,5 +251,8 @@ func TestCheckListenAndURL(t *testing.T) {
 	}
 	if got := panelURL("127.0.0.1:8768", "a b"); got != "http://127.0.0.1:8768/?token=a+b" {
 		t.Fatal(got)
+	}
+	if count(1, "broker") != "1 broker" || count(2, "writer") != "2 writers" {
+		t.Fatal(count(2, "writer"))
 	}
 }
