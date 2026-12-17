@@ -115,6 +115,50 @@ func TestBadFiles(t *testing.T) {
 	}
 }
 
+func TestDetails(t *testing.T) {
+	file, pol := demoFiles(t)
+	code, out, _ := call("session", "-policy", pol, "-id", "s2", file)
+	if code != 0 || !strings.Contains(out, "session s2") || !strings.Contains(out, "SUBSCRIPTIONS") || !strings.Contains(out, "PACKETS") {
+		t.Fatalf("%d\n%s", code, out)
+	}
+	if code, _, stderr := call("session", "-id", "nope", file); code != 1 || !strings.Contains(stderr, "run sessions") {
+		t.Fatal(stderr)
+	}
+	code, out, _ = call("topic", "-policy", pol, "-name", "cmd/line1/stop", "-format", "json", file)
+	if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(out, `"key": "maint-laptop"`) {
+		t.Fatalf("%d\n%s", code, out)
+	}
+	if code, _, stderr := call("topic", "-name", "no/such", file); code != 1 || !strings.Contains(stderr, "run topics") {
+		t.Fatal(stderr)
+	}
+	code, out, _ = call("client", "-policy", pol, "-id", "sensor-hall1-03", file)
+	if code != 0 || !strings.Contains(out, "client sensor-hall1-03") || !strings.Contains(out, "session-takeover") {
+		t.Fatalf("%d\n%s", code, out)
+	}
+	if code, _, stderr := call("client", "-id", "nobody", file); code != 1 || !strings.Contains(stderr, "run clients") {
+		t.Fatal(stderr)
+	}
+	code, out, _ = call("broker", "-policy", pol, "-addr", "[::ffff:203.0.113.50]:1883", file)
+	if code != 0 || !strings.Contains(out, "broker 203.0.113.50:1883") || !strings.Contains(out, "unknown-broker") {
+		t.Fatalf("%d\n%s", code, out)
+	}
+	if code, _, stderr := call("broker", "-addr", "192.0.2.10:1884", file); code != 1 || !strings.Contains(stderr, "run brokers") {
+		t.Fatal(stderr)
+	}
+	if code, _, stderr := call("broker", "-addr", "192.0.2.10", file); code != 1 || !strings.Contains(stderr, "-addr") {
+		t.Fatal(stderr)
+	}
+	if code, out, _ := call("clients", "-policy", pol, "-format", "markdown", file); code != 0 || !strings.Contains(out, "| vendor-remote | 198.51.100.80 (outside) |") {
+		t.Fatal(out)
+	}
+	if code, out, _ := call("brokers", file); code != 0 || !strings.Contains(out, "192.0.2.10:8883") {
+		t.Fatal(out)
+	}
+	if code, out, _ := call("sessions", "-format", "json", file); code != 0 || !strings.Contains(out, `"client": "dash-ops"`) {
+		t.Fatal(out)
+	}
+}
+
 func TestNoMQTT(t *testing.T) {
 	dir := t.TempDir()
 	eth := filepath.Join(dir, "eth.pcap")
