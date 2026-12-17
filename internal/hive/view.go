@@ -1050,6 +1050,27 @@ func (h *Hive) derive() []Finding {
 			f("session-takeover", taken, fmt.Sprintf("was connected from %s at the same time", list(distinct(g, clientAddr), 3)))
 		}
 
+		// Floods.
+		if secs := h.clientSecs[k]; len(secs) > 0 {
+			var worst int64
+			n := 0
+			for s, c := range secs {
+				if c > n || c == n && s < worst {
+					worst, n = s, c
+				}
+			}
+			if n > h.limits.MaxRate {
+				over := 0
+				for _, c := range secs {
+					if c > h.limits.MaxRate {
+						over++
+					}
+				}
+				at := time.Unix(worst, 0).UTC()
+				add("publish-flood", KindClient, k, fmt.Sprintf("published %d messages in one second, over the limit of %d, in %s", n, h.limits.MaxRate, plural(over, "second")),
+					distinct(g, clientAddr), over, at, at.Add(time.Second))
+			}
+		}
 	}
 
 	// Writers and retained messages, by topic and client.
