@@ -449,3 +449,42 @@ func TestSubscriptions(t *testing.T) {
 		t.Fatalf("%+v", td.Readers)
 	}
 }
+
+func TestTakeover(t *testing.T) {
+	l := newLab(t, Options{})
+	first := l.open("192.0.2.70", broker, mqtt.V311)
+	first.up(connect("valve-7", "valve", false, 60, mqtt.V311)).down(ack(0)).wait(time.Second)
+	second := l.open("198.51.100.70", broker, mqtt.V311)
+	second.up(connect("valve-7", "valve", false, 60, mqtt.V311)).down(ack(0)).wait(time.Second)
+	first.close(false, packet.FIN)
+	// Version 5 says so itself.
+	a := l.open("192.0.2.71", broker, mqtt.V5)
+	a.up(connect("pump-1", "pump", false, 60, mqtt.V5)).down(ack(0)).down(mqtt.Packet{Type: mqtt.TypeDisconnect, Code: mqtt.TakenOver})
+	// Reconnecting from the same address is not a takeover.
+	for range 2 {
+		r := l.open("192.0.2.72", broker, mqtt.V311)
+		r.up(connect("fan-2", "fan", false, 60, mqtt.V311)).down(ack(0))
+	}
+	fs := l.h.Findings()
+	got := codes(fs)
+	if !slices.Equal(got["session-takeover"], []string{"valve-7", "pump-1"}) {
+		t.Fatalf("%v", got)
+	}
+	if f := find(t, fs, "session-takeover"); f.Detail != "was connected from 192.0.2.70, 198.51.100.70 at the same time" || f.Count != 1 {
+		t.Fatalf("%+v", f)
+	}
+	ss := l.h.Sessions()
+	if ss[2].Ended != "broker disconnected: session taken over" {
+		t.Fatal(ss[2].Ended)
+	}
+	d, _ := l.h.Session("s3")
+	if d.Events[2].Note != "session taken over" {
+		t.Fatalf("%+v", d.Events)
+	}
+	cs := l.h.Clients()
+	for _, c := range cs {
+		if c.ID == "valve-7" && (len(c.Addrs) != 2 || c.Worst != Bad || !c.Local) {
+			t.Fatalf("%+v", c)
+		}
+	}
+}
