@@ -627,3 +627,22 @@ func TestQoSAndKeepAlive(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestTopicAliases(t *testing.T) {
+	l := newLab(t, Options{})
+	c := l.open("192.0.2.110", broker, mqtt.V5)
+	c.up(connect("v5-110", "v", false, 60, mqtt.V5)).down(ack(0))
+	first := pub("site/v5/110/temp", 0, false, 0, "1")
+	first.Alias = 3
+	later := mqtt.Packet{Type: mqtt.TypePublish, Alias: 3, Payload: []byte("2")}
+	unknown := mqtt.Packet{Type: mqtt.TypePublish, Alias: 9, Payload: []byte("3")}
+	c.up(first, later, unknown)
+	td, ok := l.h.Topic("site/v5/110/temp")
+	if !ok || td.Published != 2 {
+		t.Fatalf("%+v", td)
+	}
+	d, _ := l.h.Session("s1")
+	if d.Events[3].Topic != "site/v5/110/temp" || d.Events[3].Note != "topic alias" || d.Events[4].Note != "unknown topic alias" || d.Published != 2 {
+		t.Fatalf("%+v", d.Events)
+	}
+}
