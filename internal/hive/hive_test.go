@@ -646,3 +646,33 @@ func TestTopicAliases(t *testing.T) {
 		t.Fatalf("%+v", d.Events)
 	}
 }
+
+func TestMalformed(t *testing.T) {
+	l := newLab(t, Options{})
+	// A broken packet after a good start.
+	c := l.open("192.0.2.120", broker, mqtt.V311)
+	c.up(connect("fuzz", "f", false, 60, mqtt.V311)).down(ack(0)).raw(true, []byte{0x36, 0x03, 0, 1, 'a'})
+	c.up(pub("a", 0, false, 0, "after"))
+	// A second CONNECT, and a broker that speaks before the client.
+	d := l.open("192.0.2.121", broker, mqtt.V311)
+	d.up(connect("twice", "t", false, 60, mqtt.V311), connect("twice", "t", false, 60, mqtt.V311))
+	e := l.open("192.0.2.122", broker, mqtt.V311)
+	e.up(connect("early", "e", false, 60, mqtt.V311)).raw(false, mqtt.Marshal(connect("x", "", false, 1, mqtt.V311), mqtt.V311))
+	// A CONNECT that names MQTT but is cut short.
+	f := l.open("192.0.2.123", broker, mqtt.V311)
+	f.raw(true, []byte{0x10, 0x0d, 0, 4, 'M', 'Q', 'T', 'T', 4, 1, 0, 60, 0, 0, 0})
+	h := l.h
+	fs := h.Findings()
+	if got := codes(fs)["malformed"]; !slices.Equal(got, []string{"192.0.2.10", "192.0.2.120", "192.0.2.121", "192.0.2.123"}) {
+		t.Fatalf("%v", got)
+	}
+	if m := find(t, fs, "malformed"); m.Detail != "sent 1 stream that could not be read as MQTT" {
+		t.Fatal(m.Detail)
+	}
+	if _, ok := h.Topic("a"); ok {
+		t.Fatal("read after a broken packet")
+	}
+	if s := h.Summary(); s.Malformed != 4 || s.Sessions != 3 {
+		t.Fatalf("%+v", s)
+	}
+}
