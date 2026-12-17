@@ -128,3 +128,30 @@ func TestReadFromBadInput(t *testing.T) {
 		t.Fatalf("%+v", in)
 	}
 }
+
+func TestSubscribeCoalesces(t *testing.T) {
+	s := NewSet(hive.Options{})
+	ch, stop := s.Subscribe()
+	defer stop()
+	c := s.Add("a", "a")
+	for range 10 {
+		c.SetLive(true)
+	}
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("no change signal")
+	}
+	select {
+	case <-ch:
+		t.Fatal("signals were not coalesced")
+	default:
+	}
+	stop()
+	c.SetLive(false)
+	select {
+	case <-ch:
+		t.Fatal("signal after stop")
+	default:
+	}
+}
