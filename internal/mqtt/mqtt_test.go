@@ -234,3 +234,24 @@ func TestTopics(t *testing.T) {
 		}
 	}
 }
+
+func TestNames(t *testing.T) {
+	if TypeName(TypePublish) != "PUBLISH" || TypeName(TypeAuth) != "AUTH" || TypeName(0) != "type 0" {
+		t.Fatal(TypeName(0))
+	}
+	if VersionName(V31) != "3.1" || VersionName(V311) != "3.1.1" || VersionName(V5) != "5.0" || VersionName(9) != "level 9" {
+		t.Fatal(VersionName(9))
+	}
+	if CodeName(4, V311) != "bad user name or password" || CodeName(9, V311) != "code 9" ||
+		CodeName(0x86, V5) != "bad user name or password" || CodeName(TakenOver, V5) != "session taken over" || CodeName(0x7e, V5) != "reason 0x7e" {
+		t.Fatal(CodeName(9, V311))
+	}
+	for _, c := range []struct {
+		code, v uint8
+		want    bool
+	}{{4, V311, true}, {5, V31, true}, {2, V311, false}, {0, V311, false}, {0x86, V5, true}, {0x87, V5, true}, {0x8a, V5, true}, {0x88, V5, false}} {
+		if AuthRefused(c.code, c.v) != c.want {
+			t.Errorf("AuthRefused(%#x, %d)", c.code, c.v)
+		}
+	}
+}
