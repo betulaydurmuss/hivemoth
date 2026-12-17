@@ -140,6 +140,76 @@ func TestNotTCPAndShort(t *testing.T) {
 	}
 }
 
+func TestCutPaddedAndZeroLength(t *testing.T) {
+	ip := IP(Segment{Src: v4a, Dst: v4b, Payload: make([]byte, 48)})
+	p, err := Decode(pcap.LinkRaw, ip[:52])
+	if err != nil || !p.Cut() || p.Len != 48 || len(p.Payload) != 12 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// Ethernet pads short frames; the padding is not payload.
+	padded := append(Ethernet(Segment{Src: v4a, Dst: v4b, Flags: ACK}), 0, 0, 0, 0, 0, 0)
+	if p, err = Decode(pcap.LinkEthernet, padded); err != nil || len(p.Payload) != 0 || p.Len != 0 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	binary.BigEndian.PutUint16(ip[2:4], 0)
+	if p, err = Decode(pcap.LinkRaw, ip); err != nil || p.Len != 48 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	ip6 := IP(Segment{Src: v6a, Dst: v6b, Payload: make([]byte, 8)})
+	binary.BigEndian.PutUint16(ip6[4:6], 0)
+	if p, err = Decode(pcap.LinkRaw, ip6); err != nil || p.Len != 8 {
+		t.Fatalf("%+v %v", p, err)
+	}
+}
+
+func TestFragmentsAndExtensions(t *testing.T) {
+	ip := IP(Segment{Src: v4a, Dst: v4b, Payload: make([]byte, 8)})
+	for _, frag := range []uint16{0x2000, 0x0010} {
+		b := append([]byte(nil), ip...)
+		binary.BigEndian.PutUint16(b[6:8], frag)
+		if _, err := Decode(pcap.LinkRaw, b); !errors.Is(err, ErrFragment) {
+			t.Fatal(frag, err)
+		}
+	}
+
+	ip6 := IP(Segment{Src: v6a, Dst: v6b, Payload: make([]byte, 8)})
+	withExt := func(ext []byte) []byte {
+		b := append([]byte(nil), ip6[:40]...)
+		b[6] = ext[len(ext)-1]
+		ext = ext[:len(ext)-1]
+		binary.BigEndian.PutUint16(b[4:6], uint16(len(ext)+len(ip6)-40)) //nolint:gosec // small
+		return append(append(b, ext...), ip6[40:]...)
+	}
+	hop := withExt([]byte{6, 0, 0, 0, 0, 0, 0, 0, 0})
+	if p, err := Decode(pcap.LinkRaw, hop); err != nil || p.Source() != v6a || p.Len != 8 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	frag := withExt([]byte{6, 0, 0x00, 0x01, 0, 0, 0, 1, 44})
+	if _, err := Decode(pcap.LinkRaw, frag); !errors.Is(err, ErrFragment) {
+		t.Fatal(err)
+	}
+	other := withExt([]byte{17, 0, 0, 0, 0, 0, 0, 0, 60})
+	if _, err := Decode(pcap.LinkRaw, other); !errors.Is(err, ErrNotTCP) {
+		t.Fatal(err)
+	}
+	cut := withExt([]byte{6, 4, 0, 0, 0, 0, 0, 0, 0})
+	if _, err := Decode(pcap.LinkRaw, cut); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+	loop := append([]byte(nil), ip6[:40]...)
+	loop[6] = 0
+	for range 9 {
+		loop = append(loop, 0, 0, 0, 0, 0, 0, 0, 0)
+	}
+	binary.BigEndian.PutUint16(loop[4:6], uint16(len(loop)-40)) //nolint:gosec // small
+	if _, err := Decode(pcap.LinkRaw, loop); !errors.Is(err, ErrNotTCP) {
+		t.Fatal(err)
+	}
+	if _, err := Decode(pcap.LinkRaw, withExt([]byte{6, 0, 0, 0, 0, 0, 0, 0})[:44]); !errors.Is(err, ErrShort) {
+		t.Fatal(err)
+	}
+}
+
 func TestMACOf(t *testing.T) {
 	if m := MACOf(netip.MustParseAddr("192.0.2.77")); m != [6]byte{0, 0, 0x5e, 0, 0x53, 77} {
 		t.Fatal(m)
