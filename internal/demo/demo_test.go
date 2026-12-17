@@ -1,6 +1,7 @@
 package demo
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -120,5 +121,23 @@ func TestPolicyNamesTheDemo(t *testing.T) {
 	}
 	if ok, _ := p.MayWrite("cmd/line1/speed", ctlHost); !ok {
 		t.Fatal("the controller may not write")
+	}
+}
+
+func TestFramesAreStable(t *testing.T) {
+	a, b := Frames(), Frames()
+	if len(a) != len(b) || len(a) < 4000 {
+		t.Fatal(len(a), len(b))
+	}
+	for i := range a {
+		if a[i].At != b[i].At || !bytes.Equal(a[i].Data, b[i].Data) {
+			t.Fatalf("frame %d differs", i)
+		}
+		if i > 0 && a[i].At < a[i-1].At {
+			t.Fatal("not sorted")
+		}
+		if a[i].At < 0 || a[i].At >= Length {
+			t.Fatal("outside the capture", a[i].At)
+		}
 	}
 }
