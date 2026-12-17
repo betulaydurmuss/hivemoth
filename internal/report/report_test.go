@@ -136,3 +136,61 @@ func TestVerdict(t *testing.T) {
 		t.Fatal("worst")
 	}
 }
+
+func TestListings(t *testing.T) {
+	v := view(t)
+	for name, fn := range map[string]func(string) (string, error){
+		"sessions": func(f string) (string, error) {
+			var b bytes.Buffer
+			err := Sessions(&b, v.Sessions, f)
+			return b.String(), err
+		},
+		"topics": func(f string) (string, error) {
+			var b bytes.Buffer
+			err := Topics(&b, v.Topics, f)
+			return b.String(), err
+		},
+		"clients": func(f string) (string, error) {
+			var b bytes.Buffer
+			err := Clients(&b, v.Clients, f)
+			return b.String(), err
+		},
+		"brokers": func(f string) (string, error) {
+			var b bytes.Buffer
+			err := Brokers(&b, v.Brokers, f)
+			return b.String(), err
+		},
+		"checks": func(f string) (string, error) {
+			var b bytes.Buffer
+			err := Checks(&b, f)
+			return b.String(), err
+		},
+	} {
+		want := map[string][]string{
+			"sessions": {"SESSION", "line-ctl", "refused (bad user name or password)", "closed by broker", "reset by broker"},
+			"topics":   {"TOPIC", "cam/12/snapshot", "300.0 KB", "site/hall1/press-07/vib", "0/19/0"},
+			"clients":  {"CLIENT", "sensor-hall1-03", "198.51.100.70", "vendor-remote", "(outside)"},
+			"brokers":  {"BROKER", "192.0.2.10:8883", "TLS", "203.0.113.50:1883 (outside)", "not listed"},
+			"checks":   {"LEVEL", "unauthorized-publish", "policy"},
+		}[name]
+		out, err := fn(Table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contains(t, out, want...)
+		if out, err := fn(Markdown); err != nil || !strings.HasPrefix(out, "| ") && !strings.HasPrefix(out, "## ") {
+			t.Errorf("%s markdown: %v\n%s", name, err, out)
+		}
+		out, err = fn(JSON)
+		if err != nil || !json.Valid([]byte(out)) {
+			t.Errorf("%s json: %v", name, err)
+		}
+		if _, err := fn("xml"); err == nil {
+			t.Errorf("%s: bad format accepted", name)
+		}
+	}
+	var b bytes.Buffer
+	if err := Checks(&b, Markdown); err != nil || !strings.Contains(b.String(), "## unauthorized-publish (bad, needs a policy)") {
+		t.Fatal(err, b.String())
+	}
+}
