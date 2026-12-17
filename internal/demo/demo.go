@@ -203,6 +203,7 @@ func Frames() []Frame {
 	g.readers()
 	g.watchers()
 	g.hall1()
+	g.hall2()
 	return g.frames()
 }
 
@@ -294,6 +295,18 @@ func (g *gen) hall1() {
 			// and the sensor comes back.
 			c.close(300.2, false, packet.FIN)
 			g.sensor(3, host(103), 306, 600)
+		}
+	}
+}
+
+// hall2 is six sensors that use TLS: hivemoth counts them, nothing more.
+func (g *gen) hall2() {
+	for n := 7; n <= 12; n++ {
+		c := g.open(4+float64(n)*0.3, host(100+n), secure, mqtt.V311)
+		c.send(4.01+float64(n)*0.3, true, append([]byte{0x16, 0x03, 0x01, 0x00, 0xc8}, make([]byte, 200)...))
+		c.send(4.03+float64(n)*0.3, false, append([]byte{0x16, 0x03, 0x03, 0x04, 0x00}, make([]byte, 1024)...))
+		for at := 15 + float64(n)*0.7; at < 600; at += 10 {
+			c.send(at, true, append([]byte{0x17, 0x03, 0x03, 0x00, 0x30}, make([]byte, 48)...))
 		}
 	}
 }
