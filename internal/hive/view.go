@@ -1165,6 +1165,16 @@ func (h *Hive) derive() []Finding {
 		}
 		add(code, KindHost, a, detail, distinct(refused, clientKey), len(refused), first, last)
 	}
+	var mal []netip.Addr
+	for a := range h.malformed {
+		mal = append(mal, a)
+	}
+	slices.SortFunc(mal, netip.Addr.Compare)
+	for _, a := range mal {
+		at := h.malAt[a]
+		add("malformed", KindHost, a.String(), fmt.Sprintf("sent %s that could not be read as MQTT", plural(h.malformed[a], "stream")),
+			nil, h.malformed[a], at[0], at[1])
+	}
 
 	// Brokers.
 	if pol != nil && len(pol.Brokers) > 0 {
