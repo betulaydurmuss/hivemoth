@@ -10,6 +10,7 @@ import (
 	"github.com/betulaydurmuss/hivemoth/internal/mqtt"
 	"github.com/betulaydurmuss/hivemoth/internal/packet"
 	"github.com/betulaydurmuss/hivemoth/internal/pcap"
+	"github.com/betulaydurmuss/hivemoth/internal/policy"
 )
 
 var t0 = time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
@@ -352,5 +353,66 @@ func TestNotMQTT(t *testing.T) {
 	again.up(connect("re", "u", false, 30, mqtt.V311)).down(ack(0))
 	if n := len(h.Sessions()); n != 2 {
 		t.Fatal(n)
+	}
+}
+
+func TestCredentials(t *testing.T) {
+	l := newLab(t, Options{})
+	// A password in the clear, accepted.
+	c := l.open("192.0.2.50", broker, mqtt.V311)
+	c.up(connect("plc-50", "plc", true, 60, mqtt.V311)).down(ack(0))
+	// An anonymous client.
+	a := l.open("192.0.2.51", broker, mqtt.V5)
+	a.up(connect("", "", false, 60, mqtt.V5)).down(ack(0))
+	// Two refusals from one address, six from another with several users.
+	for range 2 {
+		r := l.open("192.0.2.52", broker, mqtt.V311)
+		r.up(connect("hmi-52", "hmi", true, 60, mqtt.V311)).down(ack(4)).close(false, packet.FIN)
+	}
+	for i := range 6 {
+		r := l.open("198.51.100.66", broker, mqtt.V5)
+		r.up(connect("x"+string(rune('a'+i)), []string{"admin", "root", "mqtt"}[i%3], true, 60, mqtt.V5)).down(ack(0x86)).close(false, packet.FIN)
+	}
+	// No answer at all.
+	l.open("192.0.2.53", broker, mqtt.V311).up(connect("quiet", "q", false, 60, mqtt.V311))
+	fs := l.h.Findings()
+	got := codes(fs)
+	if !slices.Equal(got["plaintext-credentials"], []string{"plc-50"}) ||
+		!slices.Equal(got["anonymous-session"], []string{"192.0.2.51"}) || !slices.Equal(got["auth-refused"], []string{"192.0.2.52"}) ||
+		!slices.Equal(got["password-guessing"], []string{"198.51.100.66"}) {
+		t.Fatalf("%v", got)
+	}
+	g := find(t, fs, "password-guessing")
+	if g.Level != Bad || g.Count != 6 || g.Detail != "was refused 6 times by 192.0.2.10:1883 (bad user name or password) trying 3 user names: admin, root, mqtt" {
+		t.Fatalf("%+v", g)
+	}
+	if p := find(t, fs, "plaintext-credentials"); p.Detail != "sent the password of plc in the clear to 192.0.2.10:1883 in 1 session" {
+		t.Fatal(p.Detail)
+	}
+	s := l.h.Summary()
+	if s.Refused != 8 || s.Accepted != 2 || s.Sessions != 11 || s.Versions["5.0"] != 7 {
+		t.Fatalf("%+v", s)
+	}
+	ss := l.h.Sessions()
+	if ss[2].Reason != "bad user name or password" || ss[2].State != "refused" || ss[2].Ended != "closed by broker" || ss[10].State != "no answer" || ss[10].Ended != "open" {
+		t.Fatalf("%+v", ss)
+	}
+	if ss[1].Client != "192.0.2.51" || ss[2].Worst != Warn || ss[4].Worst != Bad {
+		t.Fatalf("%+v", ss[1])
+	}
+	if a := l.h.Activity(); a.Refused[0] != 8 {
+		t.Fatalf("%+v", a)
+	}
+
+	// A policy that allows both.
+	p, err := policy.Load(strings.NewReader("anonymous allow\nplaintext-auth allow\n"), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2 := newLab(t, Options{Policy: p})
+	l2.open("192.0.2.50", broker, mqtt.V311).up(connect("plc-50", "plc", true, 60, mqtt.V311)).down(ack(0))
+	l2.open("192.0.2.51", broker, mqtt.V311).up(connect("", "", false, 60, mqtt.V311)).down(ack(0))
+	if fs := l2.h.Findings(); len(fs) != 0 {
+		t.Fatalf("%+v", fs)
 	}
 }
