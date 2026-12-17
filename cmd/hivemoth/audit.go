@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/betulaydurmuss/hivemoth/internal/capture"
+	"github.com/betulaydurmuss/hivemoth/internal/demo"
 	"github.com/betulaydurmuss/hivemoth/internal/hive"
 	"github.com/betulaydurmuss/hivemoth/internal/policy"
 	"github.com/betulaydurmuss/hivemoth/internal/report"
@@ -27,6 +28,8 @@ func init() {
 	register(command{"client", "show one client: its addresses, topics, sessions and findings", clientCmd})
 	register(command{"brokers", "list the brokers, plain and TLS", brokersCmd})
 	register(command{"broker", "show one broker: its clients, sessions and findings", brokerCmd})
+	register(command{"learn", "write a policy from a capture of a healthy network", learnCmd})
+	register(command{"policy", "check a policy file or print an example", policyCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -247,3 +250,79 @@ var (
 		return report.BrokerDetail(w, d, f)
 	})
 )
+
+func learnCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("learn", stderr, "capture.pcap[ng]...")
+	out := fs.String("o", "", "write the policy to this file instead of standard output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := files(fs); err != nil {
+		return err
+	}
+	names, err := expand(fs.Args())
+	if err != nil {
+		return err
+	}
+	c, err := load(context.Background(), names, hive.Options{}, os.Stdin)
+	if err != nil {
+		return err
+	}
+	d := c.Learn()
+	for _, s := range d.Skipped {
+		fmt.Fprintf(stderr, "hivemoth: left out %s: %s\n", s.What, s.Why)
+	}
+	p := d.Policy
+	if len(p.Brokers) == 0 {
+		return errors.New("no broker accepted a client in this capture: nothing to learn")
+	}
+	text := d.Text(c.Info().Name)
+	if *out == "" {
+		_, err := io.WriteString(stdout, text)
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(text), 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "wrote a policy with %s and %s to %s\n", count(len(p.Brokers), "broker"), count(len(p.Writers), "writer"), *out)
+	return err
+}
+
+func policyCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("policy", stderr, "")
+	check := fs.String("check", "", "check a policy file and print it as hivemoth reads it")
+	example := fs.Bool("example", false, "print the policy of the demo capture as an example")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	switch {
+	case *check != "":
+		p, err := loadPolicy(*check)
+		if err != nil {
+			return err
+		}
+		l := p.Limits()
+		allow := func(b bool) string {
+			if b {
+				return "allowed"
+			}
+			return "flagged"
+		}
+		return policy.Format(stdout, p, fmt.Sprintf("%s: %s, %s, %s; anonymous sessions %s, passwords without TLS %s; at most %d publishes a second and %s a payload.",
+			p.Source, count(len(p.Networks), "network"), count(len(p.Brokers), "broker"), count(len(p.Writers), "writer"),
+			allow(l.AllowAnonymous), allow(l.AllowPlaintextAuth), l.MaxRate, policy.SizeText(l.MaxPayload)))
+	case *example:
+		_, err := io.WriteString(stdout, demo.Policy)
+		return err
+	}
+	fs.Usage()
+	return errUsage
+}
+
+// count writes n with its noun, plural when n is not one.
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
