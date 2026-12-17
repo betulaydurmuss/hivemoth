@@ -311,3 +311,46 @@ func TestReassembly(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+func TestNotMQTT(t *testing.T) {
+	l := newLab(t, Options{})
+	web := l.open("192.0.2.40", "192.0.2.10:1883", mqtt.V311)
+	web.raw(true, []byte("GET / HTTP/1.1\r\nHost: broker\r\n\r\n")).raw(false, []byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+	// A broker that talks first, at length, is not MQTT either.
+	chatty := l.open("192.0.2.41", "192.0.2.10:1883", mqtt.V311)
+	chatty.raw(false, make([]byte, 5000))
+	// A capture that starts in the middle of a session.
+	mid := l.open("192.0.2.42", "192.0.2.10:1883", mqtt.V311)
+	mid.up(pub("a/b", 0, false, 0, "1"), pub("a/b", 0, false, 0, "2"))
+	// MQTT over TLS is counted, not read.
+	sec := l.open("192.0.2.43", "192.0.2.10:8883", mqtt.V311)
+	sec.raw(true, []byte{0x16, 0x03, 0x01, 0x00, 0x05, 1, 2, 3, 4, 5})
+	sec.close(true, packet.FIN)
+	sec2 := l.open("192.0.2.44", "192.0.2.11:8883", mqtt.V311)
+	sec2.raw(true, []byte{0x16, 0x03, 0x01})
+	h := l.h
+	s := h.Summary()
+	if s.Sessions != 0 || s.TLSSessions != 2 || s.Brokers != 2 || s.Malformed != 0 || s.MQTTFrames != 0 {
+		t.Fatalf("%+v", s)
+	}
+	bs := h.Brokers()
+	if len(bs) != 2 || !bs[0].TLS || bs[0].TLSSessions != 1 || bs[0].Sessions != 0 || bs[0].First.IsZero() {
+		t.Fatalf("%+v", bs)
+	}
+	bd, ok := h.Broker(ap("192.0.2.10:8883"))
+	if !ok || bd.TLSSessions != 1 || len(bd.Clients) != 0 {
+		t.Fatalf("%+v", bd)
+	}
+	if len(h.Findings()) != 0 {
+		t.Fatalf("%+v", h.Findings())
+	}
+	// The same four-tuple used again starts a new connection.
+	again := l.open("192.0.2.45", broker, mqtt.V311)
+	again.up(connect("re", "u", false, 30, mqtt.V311)).down(ack(0)).close(true, packet.FIN)
+	l.port--
+	again = l.open("192.0.2.45", broker, mqtt.V311)
+	again.up(connect("re", "u", false, 30, mqtt.V311)).down(ack(0))
+	if n := len(h.Sessions()); n != 2 {
+		t.Fatal(n)
+	}
+}
