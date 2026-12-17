@@ -416,3 +416,36 @@ func TestCredentials(t *testing.T) {
 		t.Fatalf("%+v", fs)
 	}
 }
+
+func TestSubscriptions(t *testing.T) {
+	l := newLab(t, Options{})
+	c := l.open("192.0.2.60", broker, mqtt.V5)
+	c.up(connect("dash-60", "dash", false, 60, mqtt.V5)).down(ack(0))
+	c.up(subscribe(1, "#", "$SYS/#", "site/+/temp")).down(suback(1, 0, 0x87, 1))
+	c.up(mqtt.Packet{Type: mqtt.TypeUnsubscribe, ID: 2, Filters: []mqtt.Filter{{Topic: "site/+/temp"}}}).down(simple(mqtt.TypeUnsubAck, 2))
+	c.up(subscribe(3, "cmd/#"))
+	o := l.open("192.0.2.61", broker, mqtt.V311)
+	o.up(connect("old-61", "u", false, 60, mqtt.V311)).down(ack(0)).up(subscribe(1, "a/#", "b/#")).down(suback(1, 0x80, 0x80))
+	o.up(pub("site/x/temp", 0, false, 0, "1"))
+	fs := l.h.Findings()
+	got := codes(fs)
+	if !slices.Equal(got["wildcard-subscribe"], []string{"dash-60"}) || !slices.Equal(got["subscribe-refused"], []string{"dash-60", "old-61"}) {
+		t.Fatalf("%v", got)
+	}
+	if w := find(t, fs, "wildcard-subscribe"); w.Detail != "subscribed to #" {
+		t.Fatal(w.Detail)
+	}
+	d, _ := l.h.Session("s1")
+	want := []Subscription{{"#", 1, "QoS 0"}, {"$SYS/#", 1, "not authorized"}, {"cmd/#", 1, "no answer"}}
+	if !slices.Equal(d.Subscriptions, want) {
+		t.Fatalf("%+v", d.Subscriptions)
+	}
+	d2, _ := l.h.Session("s2")
+	if d2.Subscriptions[0].Granted != "refused" || d2.Events[3].Note != "refused, refused" {
+		t.Fatalf("%+v", d2)
+	}
+	td, _ := l.h.Topic("site/x/temp")
+	if len(td.Readers) != 1 || td.Readers[0].Key != "dash-60" || td.Readers[0].Label != "#" {
+		t.Fatalf("%+v", td.Readers)
+	}
+}
