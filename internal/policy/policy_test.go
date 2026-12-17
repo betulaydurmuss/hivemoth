@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"errors"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -92,5 +93,57 @@ func TestLimitsDefault(t *testing.T) {
 	}
 	if l := empty.Limits(); !l.AllowAnonymous || l.MaxRate != DefaultMaxRate || !empty.KnownBroker(netip.MustParseAddrPort("203.0.113.5:1883")) {
 		t.Fatalf("%+v", l)
+	}
+}
+
+type failReader struct{}
+
+func (failReader) Read([]byte) (int, error) { return 0, errors.New("disk on fire") }
+
+func TestLoadErrors(t *testing.T) {
+	for in, want := range map[string]string{
+		"network":                           "p:1: network needs at least one prefix",
+		"network 192.0.2.1/24":              "p:1: prefix 192.0.2.1/24 has host bits set; did you mean 192.0.2.0/24?",
+		"network x":                         `p:1: "x" is not a prefix`,
+		"network 192.0.2.0/24 192.0.2.0/24": "p:1: network 192.0.2.0/24 is listed twice",
+		"broker":                            "p:1: broker needs at least one address and port",
+		"broker 192.0.2.10":                 `p:1: "192.0.2.10" is not an address and port`,
+		"broker 192.0.2.10:0":               `p:1: "192.0.2.10:0" is not an address and port`,
+		"writer cmd/#":                      "p:1: writer needs a topic filter and at least one prefix",
+		"writer cmd/#/x 192.0.2.0/24":       `p:1: "cmd/#/x" is not a topic filter`,
+		"writer a/# 192.0.2.0/24\nwriter a/# 192.0.2.0/24": "p:2: writer a/# is listed twice",
+		"writer a/# nope":              `p:1: "nope" is not a prefix`,
+		"retain":                       "p:1: retain needs at least one topic filter",
+		"retain a+":                    `p:1: "a+" is not a topic filter`,
+		"anonymous":                    "p:1: anonymous takes one value",
+		"anonymous maybe":              `p:1: anonymous takes allow or deny, not "maybe"`,
+		"plaintext-auth yes":           `p:1: plaintext-auth takes allow or deny, not "yes"`,
+		"tls-ports":                    "p:1: tls-ports needs at least one port",
+		"tls-ports 0":                  `p:1: "0" is not a port`,
+		"max-rate x":                   `p:1: max-rate takes publishes a second, such as 20, not "x"`,
+		"max-rate 1 2":                 "p:1: max-rate takes one value",
+		"max-payload 0":                `p:1: max-payload takes a size such as 512, 64KiB or 1MiB up to 256MiB, not "0"`,
+		"max-payload 300MiB":           `p:1: max-payload takes a size`,
+		"max-payload":                  "p:1: max-payload takes one value",
+		"\n\nfirewall on":              `p:3: unknown statement "firewall"`,
+		strings.Repeat("x", maxLine+1): "p:1: line longer than",
+	} {
+		_, err := Load(strings.NewReader(in), "p")
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%.40q: %v", in, err)
+		}
+	}
+	if _, err := Load(failReader{}, "p"); err == nil || err.Error() != "p: disk on fire" {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]int{"512": 512, "64KiB": 64 << 10, "2MiB": 2 << 20} {
+		if n, err := Size(in); err != nil || n != want {
+			t.Errorf("%s: %d %v", in, n, err)
+		}
+	}
+	for n, want := range map[int]string{512: "512", 64 << 10: "64KiB", 3 << 20: "3MiB", 1500: "1500"} {
+		if SizeText(n) != want {
+			t.Errorf("%d: %s", n, SizeText(n))
+		}
 	}
 }
