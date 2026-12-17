@@ -237,6 +237,30 @@ func post(t *testing.T, url string, body []byte) (int, map[string]any) {
 	return resp.StatusCode, m
 }
 
+func TestUpload(t *testing.T) {
+	srv, set := newTest(t, "", 64<<20)
+	code, m := post(t, srv.URL+"/api/captures?name=../../etc/other%20one.pcap", demoBytes(t))
+	if code != http.StatusCreated || m["name"] != "other_one.pcap" || m["id"] != "2" {
+		t.Fatalf("%d %v", code, m)
+	}
+	if len(set.Infos()) != 2 {
+		t.Fatal("capture not added")
+	}
+	code, _ = post(t, srv.URL+"/api/captures?name=x", []byte("plain text, not packets"))
+	if code != http.StatusUnsupportedMediaType || len(set.Infos()) != 2 {
+		t.Fatalf("text upload: %d, %d captures", code, len(set.Infos()))
+	}
+
+	small, _ := newTest(t, "", 1000)
+	if code, _ := post(t, small.URL+"/api/captures", demoBytes(t)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("too large: %d", code)
+	}
+	off, _ := newTest(t, "", 0)
+	if code, _ := post(t, off.URL+"/api/captures", demoBytes(t)); code != http.StatusForbidden {
+		t.Fatalf("uploads off: %d", code)
+	}
+}
+
 func TestPolicyCheck(t *testing.T) {
 	srv, _ := newTest(t, "", 0)
 	code, m := post(t, srv.URL+"/api/policy/check", []byte("network 192.0.2.0/24\nmax-rate 30\n"))
