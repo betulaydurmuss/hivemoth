@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/betulaydurmuss/hivemoth/internal/capture"
 	"github.com/betulaydurmuss/hivemoth/internal/demo"
@@ -280,5 +281,29 @@ func TestDetailPages(t *testing.T) {
 	}
 	if SessionDetail(&b, s, "xml") == nil || TopicDetail(&b, tp, "xml") == nil || ClientDetail(&b, c, "xml") == nil || BrokerDetail(&b, br, "xml") == nil {
 		t.Fatal("bad format accepted")
+	}
+}
+
+func TestHelpers(t *testing.T) {
+	if mdEscape("a|b*c_d`e<f\ng\\") != `a\|b\*c\_d\`+"`"+`e&lt;f g\\` {
+		t.Fatal(mdEscape("a|b*c_d`e<f\ng\\"))
+	}
+	if plural(1, "reply") != "1 reply" || plural(2, "reply") != "2 replies" || plural(3, "host") != "3 hosts" {
+		t.Fatal("plural")
+	}
+	if clockTime(time.Time{}) != "-" || Dur(1500*time.Microsecond) != "2ms" || Dur(1234*time.Millisecond) != "1.2s" || Dur(90*time.Second) != "1m30s" {
+		t.Fatal(Dur(1500 * time.Microsecond))
+	}
+	if list([]string{"a", "b", "c"}, 2) != "a, b +1" || orDash("") != "-" || secs(0) != "-" || yes(true) != "yes" || yes(false) != "no" {
+		t.Fatal("list")
+	}
+	if size(12) != "12 B" || size(2048) != "2.0 KB" || size(3<<20) != "3.0 MB" {
+		t.Fatal("size")
+	}
+	if subject(hive.Finding{Kind: hive.KindTopic, Subject: "a/b"}) != "topic a/b" {
+		t.Fatal("subject")
+	}
+	if Audit(failWriter{}, view(t), "", Options{Format: Table}) == nil {
+		t.Fatal("write error lost")
 	}
 }
