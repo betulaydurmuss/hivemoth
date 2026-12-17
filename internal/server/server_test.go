@@ -165,6 +165,20 @@ func TestAPI(t *testing.T) {
 		}
 	}
 }
+func TestNoPolicy(t *testing.T) {
+	set := capture.NewSet(hive.Options{})
+	srv := httptest.NewServer(New(Options{Set: set}))
+	defer srv.Close()
+	var pv struct {
+		Policy *struct{}
+		Text   string
+	}
+	get(t, srv.URL+"/api/policy", &pv)
+	if pv.Policy != nil || pv.Text != "" {
+		t.Fatalf("%+v", pv)
+	}
+}
+
 func TestReport(t *testing.T) {
 	srv, _ := newTest(t, "", 0)
 	resp, err := http.Get(srv.URL + "/api/captures/1/report")
