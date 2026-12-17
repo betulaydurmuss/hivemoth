@@ -359,6 +359,32 @@ func Brokers(w io.Writer, bs []hive.Broker, format string) error {
 	return rows(w, format, bs, brokerHead, brokerRows(bs))
 }
 
+// doc writes a detail page: a title, a table of settings, sections and
+// the findings.
+type doc struct {
+	b  strings.Builder
+	md bool
+}
+
+func (d *doc) title(kind, name string) {
+	if d.md {
+		fmt.Fprintf(&d.b, "# %s %s\n\n", kind, mdEscape(name))
+	} else {
+		fmt.Fprintf(&d.b, "%s %s\n\n", strings.ToLower(kind), name)
+	}
+}
+
+func (d *doc) head(s string) {
+	if d.md {
+		fmt.Fprintf(&d.b, "\n## %s\n\n", s)
+	} else {
+		fmt.Fprintf(&d.b, "\n%s\n", strings.ToUpper(s))
+	}
+}
+
+// table writes into a strings.Builder, which cannot fail.
+func (d *doc) table(head []string, rows [][]string) { _ = table(&d.b, d.md, head, rows) }
+
 func sortedKeys(m map[string]int) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -366,6 +392,209 @@ func sortedKeys(m map[string]int) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func (d *doc) findings(fs []hive.Finding) {
+	d.head("Findings")
+	if len(fs) == 0 {
+		d.b.WriteString("None.\n")
+	}
+	for _, f := range fs {
+		if d.md {
+			fmt.Fprintf(&d.b, "- **%s** %s: %s\n", f.Level, mdEscape(f.Title), mdEscape(f.Detail))
+		} else {
+			fmt.Fprintf(&d.b, "%-4s  %s: %s\n", f.Level, f.Code, f.Detail)
+		}
+	}
+}
+
+func detail(w io.Writer, format string, v any, fill func(d *doc)) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	if format == JSON {
+		return writeJSON(w, v)
+	}
+	d := &doc{md: format == Markdown}
+	fill(d)
+	return flush(w, &d.b, nil)
+}
+
+func (d *doc) uses(title, what, with, count string, us []hive.Use) {
+	if len(us) == 0 {
+		return
+	}
+	d.head(title)
+	r := make([][]string, 0, len(us))
+	for _, u := range us {
+		r = append(r, []string{u.Key, orDash(u.Label), fmt.Sprint(u.Count), clockTime(u.First), clockTime(u.Last)})
+	}
+	d.table([]string{what, with, count, "first", "last"}, r)
+}
+
+func (d *doc) sessions(ss []hive.Session) {
+	if len(ss) == 0 {
+		return
+	}
+	d.head("Sessions")
+	d.table(sessionHead, sessionRows(ss))
+}
+
+func yes(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// SessionDetail writes one session in full: its settings, subscriptions,
+// packets and findings.
+func SessionDetail(w io.Writer, s hive.SessionDetail, format string) error {
+	return detail(w, format, s, func(d *doc) {
+		d.title("Session", s.ID)
+		state := s.State
+		if s.Reason != "" {
+			state += " (" + s.Reason + ")"
+		}
+		user := orDash(s.Username)
+		if s.Password {
+			user += ", with a password"
+		}
+		d.table([]string{"setting", "value"}, [][]string{
+			{"client", fmt.Sprintf("%q from %s", s.ClientID, s.Addr)},
+			{"broker", s.Broker},
+			{"protocol", "MQTT " + s.Version},
+			{"user", user},
+			{"clean session", yes(s.Clean)},
+			{"keep alive", fmt.Sprintf("%ds, longest silence %s", s.KeepAlive, secs(s.Silence))},
+			{"will", orDash(s.Will)},
+			{"state", state + ", answered after " + secs(s.Setup)},
+			{"ended", s.Ended},
+			{"time", clockTime(s.Start) + " to " + clockTime(s.End) + ", " + secs(s.Duration)},
+			{"messages", fmt.Sprintf("%d published, %d received, %d unacknowledged, %d pings", s.Published, s.Delivered, s.Unfinished, s.Pings)},
+			{"bytes", size(s.Up) + " up, " + size(s.Down) + " down"},
+		})
+		if len(s.Subscriptions) > 0 {
+			d.head("Subscriptions")
+			r := make([][]string, 0, len(s.Subscriptions))
+			for _, x := range s.Subscriptions {
+				r = append(r, []string{x.Filter, fmt.Sprint(x.QoS), x.Granted})
+			}
+			d.table([]string{"filter", "asked QoS", "granted"}, r)
+		}
+		if len(s.Events) > 0 {
+			d.head("Packets")
+			r := make([][]string, 0, len(s.Events))
+			for _, e := range s.Events {
+				flags := ""
+				if e.Type == "PUBLISH" {
+					flags = fmt.Sprintf("QoS %d", e.QoS)
+					if e.Retain {
+						flags += " retained"
+					}
+				}
+				id := "-"
+				if e.ID > 0 {
+					id = fmt.Sprint(e.ID)
+				}
+				r = append(r, []string{clockTime(e.At), e.From, e.Type, orDash(e.Topic), orDash(flags), id, fmt.Sprint(e.Size), orDash(e.Note)})
+			}
+			d.table([]string{"time", "from", "packet", "topic", "flags", "id", "bytes", "note"}, r)
+			if s.Omitted > 0 {
+				fmt.Fprintf(&d.b, "%d more packets not kept.\n", s.Omitted)
+			}
+		}
+		d.findings(s.Findings)
+	})
+}
+
+// TopicDetail writes one topic in full: its counts, who wrote and who
+// read it, recent messages and findings.
+func TopicDetail(w io.Writer, t hive.TopicDetail, format string) error {
+	return detail(w, format, t, func(d *doc) {
+		d.title("Topic", t.Name)
+		d.table([]string{"setting", "value"}, [][]string{
+			{"published", fmt.Sprintf("%d (QoS 0: %d, 1: %d, 2: %d), %.1f a minute, at most %d in one second", t.Published, t.QoS[0], t.QoS[1], t.QoS[2], t.Rate, t.Peak)},
+			{"delivered", fmt.Sprint(t.Delivered)},
+			{"retained", fmt.Sprintf("%d set, %d cleared", t.Retained, t.Cleared)},
+			{"payload", fmt.Sprintf("%s to %s, %s on average, %s in all", size(t.MinSize), size(t.MaxSize), size(t.AvgSize), size(t.Bytes))},
+			{"seen", clockTime(t.First) + " to " + clockTime(t.Last)},
+		})
+		d.uses("Writers", "client", "-", "messages", t.Writers)
+		d.uses("Readers", "client", "filter", "sessions", t.Readers)
+		if len(t.Samples) > 0 {
+			d.head("Recent messages")
+			r := make([][]string, 0, len(t.Samples))
+			for _, x := range t.Samples {
+				flags := fmt.Sprintf("QoS %d", x.QoS)
+				if x.Retain {
+					flags += " retained"
+				}
+				p := x.Preview
+				if !x.Text {
+					p = "hex " + p
+				}
+				r = append(r, []string{clockTime(x.At), x.From, flags, size(x.Size), p})
+			}
+			d.table([]string{"time", "from", "flags", "size", "payload"}, r)
+		}
+		d.findings(t.Findings)
+	})
+}
+
+// ClientDetail writes one client in full: where it came from, what it
+// wrote, its sessions and findings.
+func ClientDetail(w io.Writer, c hive.ClientDetail, format string) error {
+	return detail(w, format, c, func(d *doc) {
+		d.title("Client", c.ID)
+		where := "inside the network"
+		if !c.Local {
+			where = "outside the network"
+		}
+		d.table([]string{"setting", "value"}, [][]string{
+			{"addresses", strings.Join(c.Addrs, ", ") + " (" + where + ")"},
+			{"users", orDash(strings.Join(c.Usernames, ", "))},
+			{"protocol", "MQTT " + strings.Join(c.Versions, ", ")},
+			{"sessions", fmt.Sprintf("%d, %d refused", c.Sessions, c.Refused)},
+			{"messages", fmt.Sprintf("%d published on %s, at most %d in one second; %d received", c.Published, plural(c.Topics, "topic"), c.Peak, c.Delivered)},
+			{"subscribed", orDash(strings.Join(c.Filters, ", "))},
+			{"seen", clockTime(c.First) + " to " + clockTime(c.Last)},
+		})
+		d.uses("Topics written", "topic", "-", "messages", c.Wrote)
+		d.sessions(c.Recent)
+		d.findings(c.Findings)
+	})
+}
+
+// BrokerDetail writes one broker in full: its clients, sessions and
+// findings.
+func BrokerDetail(w io.Writer, b hive.BrokerDetail, format string) error {
+	return detail(w, format, b, func(d *doc) {
+		d.title("Broker", b.Addr)
+		where := "outside the network"
+		if b.Local {
+			where = "inside the network"
+		}
+		known := "listed in the policy"
+		if !b.Known {
+			known = "not listed in the policy"
+		}
+		tr := "plain MQTT"
+		if b.TLS {
+			tr = "MQTT over TLS, not readable"
+		}
+		d.table([]string{"setting", "value"}, [][]string{
+			{"where", where + ", " + known},
+			{"transport", tr},
+			{"sessions", fmt.Sprintf("%d read, %d refused, %d over TLS, from %s", b.Sessions, b.Refused, b.TLSSessions, plural(b.Broker.Clients, "client"))},
+			{"protocol", orDash(strings.Join(b.Versions, ", "))},
+			{"messages", fmt.Sprintf("%d published, %d delivered", b.Published, b.Delivered)},
+			{"seen", clockTime(b.First) + " to " + clockTime(b.Last)},
+		})
+		d.uses("Clients", "client", "-", "sessions", b.Clients)
+		d.sessions(b.Recent)
+		d.findings(b.Findings)
+	})
 }
 
 // Checks writes the catalog of findings.
