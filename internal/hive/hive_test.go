@@ -764,3 +764,53 @@ func TestLearn(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+func TestHelpers(t *testing.T) {
+	if p, text := preview([]byte("a\tb\n")); !text || p != "a\tb\n" {
+		t.Fatal(p)
+	}
+	if p, text := preview([]byte{0, 1, 0xff}); text || p != "00 01 ff" {
+		t.Fatal(p)
+	}
+	if plural(1, "message") != "1 message" || plural(2, "message") != "2 messages" {
+		t.Fatal("plural")
+	}
+	if list([]string{"a", "b", "c"}, 2) != "a, b and 1 more" || list([]string{"a"}, 2) != "a" {
+		t.Fatal("list")
+	}
+	if grantName(-1, 4) != "no answer" || grantName(2, 4) != "QoS 2" || grantName(0x80, 4) != "refused" || grantName(0x97, 5) != "quota exceeded" {
+		t.Fatal("grantName")
+	}
+	if Rank(Bad) != 3 || Rank(Warn) != 2 || Rank(Info) != 1 || Rank("") != 0 {
+		t.Fatal("Rank")
+	}
+	if CheckFor("malformed").Level != Warn || CheckFor("nope").Code != "" {
+		t.Fatal("CheckFor")
+	}
+	seen := map[string]bool{}
+	for _, c := range Checks {
+		if seen[c.Code] || c.Title == "" || c.Why == "" || c.Fix == "" || Rank(c.Level) == 0 {
+			t.Fatalf("%+v", c)
+		}
+		seen[c.Code] = true
+	}
+	x := &session{acked: true, end: "closed", endBy: 0, connect: &mqtt.Connect{}, client: ap("192.0.2.1:5")}
+	if x.ended() != "closed by client" || x.state() != "accepted" || clientKey(x) != "192.0.2.1" {
+		t.Fatal(x.ended())
+	}
+	if !inDoc(netip.MustParseAddr("2001:db8::1")) || inDoc(netip.MustParseAddr("203.0.113.1")) {
+		t.Fatal("inDoc")
+	}
+	l := newLab(t, Options{})
+	l.open("2001:db8:5::7", "[2001:db8:5::10]:1883", mqtt.V311).up(connect("v6", "u", false, 60, mqtt.V311)).down(ack(0)).up(pub("a/b", 0, false, 0, "1"))
+	l.open("10.0.0.5", "[2001:db8:5::10]:1883", mqtt.V311).up(connect("v4", "u", false, 60, mqtt.V311)).down(ack(0))
+	if s := l.h.Summary(); !slices.Equal(s.Networks, []string{"10.0.0.0/24", "2001:db8:5::/64"}) {
+		t.Fatalf("%v", s.Networks)
+	}
+	if d := l.h.Learn(); d.Policy.Writers[0].Prefixes[0].String() != "2001:db8:5::7/128" {
+		t.Fatalf("%+v", d.Policy.Writers)
+	}
+	if w := widen([]netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2"), netip.MustParseAddr("192.0.2.1")}); len(w) != 2 || w[0].Bits() != 64 {
+		t.Fatal(w)
+	}
+}
