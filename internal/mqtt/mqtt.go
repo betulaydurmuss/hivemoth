@@ -7,6 +7,7 @@ package mqtt
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -452,3 +453,67 @@ func ValidFilter(f string) bool {
 	}
 	return true
 }
+
+var typeNames = [...]string{"", "CONNECT", "CONNACK", "PUBLISH", "PUBACK", "PUBREC", "PUBREL", "PUBCOMP",
+	"SUBSCRIBE", "SUBACK", "UNSUBSCRIBE", "UNSUBACK", "PINGREQ", "PINGRESP", "DISCONNECT", "AUTH"}
+
+// TypeName names a control packet type.
+func TypeName(t uint8) string {
+	if t > 0 && int(t) < len(typeNames) {
+		return typeNames[t]
+	}
+	return fmt.Sprintf("type %d", t)
+}
+
+// VersionName names a protocol level.
+func VersionName(level uint8) string {
+	switch level {
+	case V31:
+		return "3.1"
+	case V311:
+		return "3.1.1"
+	case V5:
+		return "5.0"
+	}
+	return fmt.Sprintf("level %d", level)
+}
+
+var connack3 = []string{"accepted", "unacceptable protocol version", "identifier rejected", "server unavailable", "bad user name or password", "not authorized"}
+
+var reasons5 = map[uint8]string{
+	0x00: "success", 0x04: "disconnect with will", 0x80: "unspecified error", 0x81: "malformed packet", 0x82: "protocol error",
+	0x83: "implementation specific error", 0x84: "unsupported protocol version", 0x85: "client identifier not valid",
+	0x86: "bad user name or password", 0x87: "not authorized", 0x88: "server unavailable", 0x89: "server busy",
+	0x8a: "banned", 0x8b: "server shutting down", 0x8c: "bad authentication method", 0x8d: "keep alive timeout",
+	0x8e: "session taken over", 0x8f: "topic filter invalid", 0x90: "topic name invalid", 0x93: "receive maximum exceeded",
+	0x95: "packet too large", 0x96: "message rate too high", 0x97: "quota exceeded", 0x98: "administrative action",
+	0x9c: "use another server", 0x9d: "server moved", 0x9f: "connection rate exceeded",
+}
+
+// CodeName names a CONNACK return code (versions 3.1 and 3.1.1) or a
+// reason code (version 5).
+func CodeName(code, version uint8) string {
+	if version != V5 {
+		if int(code) < len(connack3) {
+			return connack3[code]
+		}
+		return fmt.Sprintf("code %d", code)
+	}
+	if n, ok := reasons5[code]; ok {
+		return n
+	}
+	return fmt.Sprintf("reason 0x%02x", code)
+}
+
+// AuthRefused reports whether a CONNACK code refuses the connection over
+// its credentials.
+func AuthRefused(code, version uint8) bool {
+	if version != V5 {
+		return code == 4 || code == 5
+	}
+	return code == 0x86 || code == 0x87 || code == 0x8a || code == 0x8c
+}
+
+// TakenOver is the version 5 DISCONNECT reason a broker sends when another
+// connection takes over the session.
+const TakenOver = 0x8e
