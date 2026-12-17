@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/betulaydurmuss/hivemoth/internal/demo"
+	"github.com/betulaydurmuss/hivemoth/internal/pcap"
 )
 
 func call(args ...string) (int, string, string) {
@@ -108,6 +111,19 @@ func TestBadFiles(t *testing.T) {
 	_ = os.WriteFile(cut, data[:len(data)/3], 0o600)
 	code, out, stderr := call("audit", cut)
 	if code != 0 || !strings.Contains(stderr, "stopped early") || !strings.Contains(out, "LEVEL") {
+		t.Fatalf("%d %s", code, stderr)
+	}
+}
+
+func TestNoMQTT(t *testing.T) {
+	dir := t.TempDir()
+	eth := filepath.Join(dir, "eth.pcap")
+	var b bytes.Buffer
+	w, _ := pcap.NewWriter(&b, pcap.LinkEthernet)
+	_ = w.Write(demo.Start, make([]byte, 60))
+	_ = os.WriteFile(eth, b.Bytes(), 0o600)
+	code, _, stderr := call("sessions", eth)
+	if code != 0 || !strings.Contains(stderr, "tcp port 1883") {
 		t.Fatalf("%d %s", code, stderr)
 	}
 }
