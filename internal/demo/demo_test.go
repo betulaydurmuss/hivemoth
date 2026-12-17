@@ -111,6 +111,30 @@ func TestPicture(t *testing.T) {
 	}
 }
 
+func TestWithoutPolicy(t *testing.T) {
+	h := run(t, false)
+	got := found(h)
+	for _, code := range []string{"unauthorized-publish", "unknown-broker", "unexpected-retain", "outside-client"} {
+		if len(got[code]) != 0 {
+			t.Errorf("%s without a policy", code)
+		}
+	}
+	if !slices.Equal(got["oversized-payload"], []string{"cam/12/snapshot"}) || len(got["publish-flood"]) != 1 {
+		t.Fatalf("%v", got)
+	}
+	d := h.Learn()
+	var b bytes.Buffer
+	if err := policy.Format(&b, d.Policy, "draft"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.Load(strings.NewReader(b.String()), "draft"); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Policy.Writers) == 0 || len(d.Skipped) == 0 {
+		t.Fatalf("%+v", d)
+	}
+}
+
 func TestPolicyNamesTheDemo(t *testing.T) {
 	p, err := policy.Load(strings.NewReader(Policy), "demo.policy")
 	if err != nil {
