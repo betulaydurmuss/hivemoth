@@ -567,3 +567,28 @@ func TestPolicyFindings(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+func TestFloodAndSize(t *testing.T) {
+	l := newLab(t, Options{})
+	c := l.open("192.0.2.90", broker, mqtt.V311)
+	c.up(connect("meter-90", "m", false, 60, mqtt.V311)).down(ack(0))
+	var burst []mqtt.Packet
+	for range policy.DefaultMaxRate + 10 {
+		burst = append(burst, pub("site/meter/90/w", 0, false, 0, "1"))
+	}
+	c.up(burst...).wait(2 * time.Second).up(burst...)
+	c.wait(2 * time.Second).up(pub("site/meter/90/dump", 0, false, 0, strings.Repeat("z", policy.DefaultMaxPayload+1)))
+	fs := l.h.Findings()
+	f := find(t, fs, "publish-flood")
+	if f.Count != 2 || f.Subject != "meter-90" || f.Detail != "published 60 messages in one second, over the limit of 50, in 2 seconds" || !f.First.Equal(t0) {
+		t.Fatalf("%+v", f)
+	}
+	o := find(t, fs, "oversized-payload")
+	if o.Subject != "site/meter/90/dump" || o.Detail != "1 message carried more than 262144 bytes; the largest, 262145 bytes, came from meter-90" {
+		t.Fatalf("%+v", o)
+	}
+	cd, _ := l.h.Client("meter-90")
+	if cd.Peak != 60 {
+		t.Fatal(cd.Peak)
+	}
+}
