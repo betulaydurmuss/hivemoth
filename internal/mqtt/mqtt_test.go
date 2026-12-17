@@ -125,3 +125,22 @@ func TestOtherPackets(t *testing.T) {
 		t.Fatalf("%+v %v", p, err)
 	}
 }
+
+func TestStream(t *testing.T) {
+	var stream []byte
+	for _, p := range []Packet{connect(V311), {Type: TypePingReq}, {Type: TypePublish, Topic: "a", Payload: []byte("1")}} {
+		stream = append(stream, Marshal(p, V311)...)
+	}
+	var types []uint8
+	for len(stream) > 0 {
+		p, n, err := Parse(stream, V311)
+		if err != nil {
+			t.Fatal(err)
+		}
+		types = append(types, p.Type)
+		stream = stream[n:]
+	}
+	if !slices.Equal(types, []uint8{TypeConnect, TypePingReq, TypePublish}) {
+		t.Fatal(types)
+	}
+}
