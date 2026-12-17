@@ -3,6 +3,7 @@ package mqtt
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -76,5 +77,51 @@ func TestPublishRoundTrip(t *testing.T) {
 	}
 	if _, _, err := Parse(big[:1000], V311); !errors.Is(err, ErrShort) {
 		t.Fatal(err)
+	}
+}
+
+func TestOtherPackets(t *testing.T) {
+	for _, v := range []uint8{V311, V5} {
+		ack := roundTrip(t, Packet{Type: TypeConnAck, SessionPresent: true, Code: 5}, v)
+		if !ack.SessionPresent || ack.Code != 5 {
+			t.Fatalf("%+v", ack)
+		}
+		for _, typ := range []uint8{TypePubAck, TypePubRec, TypePubRel, TypePubComp} {
+			if got := roundTrip(t, Packet{Type: typ, ID: 300}, v); got.ID != 300 {
+				t.Fatalf("%+v", got)
+			}
+		}
+		sub := roundTrip(t, Packet{Type: TypeSubscribe, ID: 2, Filters: []Filter{{"site/+/temp", 1}, {"#", 0}}}, v)
+		if !slices.Equal(sub.Filters, []Filter{{"site/+/temp", 1}, {"#", 0}}) {
+			t.Fatalf("%+v", sub)
+		}
+		unsub := roundTrip(t, Packet{Type: TypeUnsubscribe, ID: 3, Filters: []Filter{{Topic: "a/#"}}}, v)
+		if unsub.Filters[0].Topic != "a/#" {
+			t.Fatalf("%+v", unsub)
+		}
+		suback := roundTrip(t, Packet{Type: TypeSubAck, ID: 2, Codes: []uint8{1, 0x80}}, v)
+		if !slices.Equal(suback.Codes, []uint8{1, 0x80}) {
+			t.Fatalf("%+v", suback)
+		}
+		roundTrip(t, Packet{Type: TypeUnsubAck, ID: 3}, v)
+		roundTrip(t, Packet{Type: TypePingReq}, v)
+		roundTrip(t, Packet{Type: TypePingResp}, v)
+		roundTrip(t, Packet{Type: TypeDisconnect}, v)
+	}
+	if got := roundTrip(t, Packet{Type: TypePubAck, ID: 1, Code: 0x10}, V5); got.Code != 0x10 {
+		t.Fatalf("%+v", got)
+	}
+	if got := roundTrip(t, Packet{Type: TypeDisconnect, Code: TakenOver}, V5); got.Code != TakenOver {
+		t.Fatalf("%+v", got)
+	}
+	if got := roundTrip(t, Packet{Type: TypeAuth, Code: 0x18}, V5); got.Code != 0x18 {
+		t.Fatalf("%+v", got)
+	}
+	// Properties of every type are skipped.
+	props := []byte{0x01, 1, 0x13, 0, 1, 0x02, 0, 0, 0, 1, 0x0b, 5, 0x03, 0, 1, 'x', 0x09, 0, 1, 'y', 0x26, 0, 1, 'k', 0, 1, 'v'}
+	body := append([]byte{0, 1, 'a', 0, 9, byte(len(props))}, props...)
+	b := append([]byte{TypePublish<<4 | 2, byte(len(body))}, body...)
+	if p, _, err := Parse(b, V5); err != nil || p.Topic != "a" || p.ID != 9 {
+		t.Fatalf("%+v %v", p, err)
 	}
 }
