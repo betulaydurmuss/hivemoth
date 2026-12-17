@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +20,13 @@ import (
 func init() {
 	register(command{"audit", "check the MQTT in captures, against a policy if given", auditCmd})
 	register(command{"sessions", "list the MQTT sessions with client, broker and how they ended", sessionsCmd})
+	register(command{"session", "show one session: its settings, subscriptions and packets", sessionCmd})
 	register(command{"topics", "list the topics with their rates, QoS, retained messages and writers", topicsCmd})
+	register(command{"topic", "show one topic: who wrote it, who read it and recent messages", topicCmd})
 	register(command{"clients", "list the clients by identifier with what they sent", clientsCmd})
+	register(command{"client", "show one client: its addresses, topics, sessions and findings", clientCmd})
 	register(command{"brokers", "list the brokers, plain and TLS", brokersCmd})
+	register(command{"broker", "show one broker: its clients, sessions and findings", brokerCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -182,4 +188,62 @@ var (
 	topicsCmd   = listCmd("topics", func(w io.Writer, v capture.View, f string) error { return report.Topics(w, v.Topics, f) })
 	clientsCmd  = listCmd("clients", func(w io.Writer, v capture.View, f string) error { return report.Clients(w, v.Clients, f) })
 	brokersCmd  = listCmd("brokers", func(w io.Writer, v capture.View, f string) error { return report.Brokers(w, v.Brokers, f) })
+)
+
+// detailCmd is a command that shows one thing of a capture, named by a
+// flag.
+func detailCmd(name, flagName, flagHelp string, show func(c *capture.Capture, key string, w io.Writer, format string) error) func([]string, io.Writer, io.Writer) error {
+	return func(args []string, stdout, stderr io.Writer) error {
+		fs := newFlags(name, stderr, "-"+flagName+" "+flagName+" capture.pcap[ng]...")
+		cf := addCaptureFlags(fs)
+		key := fs.String(flagName, "", flagHelp)
+		format := fs.String("format", "table", "output: table, json or markdown")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 || *key == "" {
+			fs.Usage()
+			return errUsage
+		}
+		c, _, err := cf.open(fs.Args(), stderr)
+		if err != nil {
+			return err
+		}
+		return show(c, *key, stdout, *format)
+	}
+}
+
+var (
+	sessionCmd = detailCmd("session", "id", "session, as sessions lists it (s1, s2...)", func(c *capture.Capture, id string, w io.Writer, f string) error {
+		d, ok := c.Session(id)
+		if !ok {
+			return errors.New("no session with that name; run sessions to list them")
+		}
+		return report.SessionDetail(w, d, f)
+	})
+	topicCmd = detailCmd("topic", "name", "topic name, such as site/hall1/temp", func(c *capture.Capture, name string, w io.Writer, f string) error {
+		d, ok := c.Topic(name)
+		if !ok {
+			return errors.New("nothing was published on that topic; run topics to list them")
+		}
+		return report.TopicDetail(w, d, f)
+	})
+	clientCmd = detailCmd("client", "id", "client identifier, or the address of a client that sent an empty one", func(c *capture.Capture, id string, w io.Writer, f string) error {
+		d, ok := c.Client(id)
+		if !ok {
+			return errors.New("no client with that identifier; run clients to list them")
+		}
+		return report.ClientDetail(w, d, f)
+	})
+	brokerCmd = detailCmd("broker", "addr", "address and port of the broker, such as 192.0.2.10:1883", func(c *capture.Capture, addr string, w io.Writer, f string) error {
+		a, err := netip.ParseAddrPort(addr)
+		if err != nil {
+			return fmt.Errorf("-addr: %w", err)
+		}
+		d, ok := c.Broker(a)
+		if !ok {
+			return errors.New("no MQTT to that address and port; run brokers to list them")
+		}
+		return report.BrokerDetail(w, d, f)
+	})
 )
