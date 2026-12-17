@@ -454,6 +454,32 @@ func ValidFilter(f string) bool {
 	return true
 }
 
+// Match reports whether topic matches filter. Topics that start with '$'
+// match only filters that name the '$' level, as brokers do.
+func Match(filter, topic string) bool {
+	fs, ts := strings.Split(filter, "/"), strings.Split(topic, "/")
+	if strings.HasPrefix(topic, "$") && (fs[0] == "#" || fs[0] == "+") {
+		return false
+	}
+	for i, f := range fs {
+		switch {
+		case f == "#":
+			return true
+		case i >= len(ts):
+			return false
+		case f != "+" && f != ts[i]:
+			return false
+		}
+	}
+	return len(fs) == len(ts)
+}
+
+// Wildcard reports whether a filter takes in every topic, or every topic
+// under '$SYS'.
+func Wildcard(f string) bool {
+	return f == "#" || f == "+/#" || strings.HasPrefix(f, "$SYS/") && strings.HasSuffix(f, "#")
+}
+
 var typeNames = [...]string{"", "CONNECT", "CONNACK", "PUBLISH", "PUBACK", "PUBREC", "PUBREL", "PUBCOMP",
 	"SUBSCRIBE", "SUBACK", "UNSUBSCRIBE", "UNSUBACK", "PINGREQ", "PINGRESP", "DISCONNECT", "AUTH"}
 
