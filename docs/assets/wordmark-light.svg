@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="96" viewBox="0 0 460 96">
+  <path fill="#0f766e" d="M38 12l15 9v18l-15 9l-15 -9v-18z"/>
+  <path fill="#14b8a6" d="M23 39l15 9v18l-15 9l-15 -9v-18z"/>
+  <path fill="#99d5cc" d="M53 39l15 9v18l-15 9l-15 -9v-18z"/>
+  <text x="86" y="58" font-family="Iowan Old Style, Charter, Georgia, serif" font-size="44" font-weight="600" letter-spacing="-0.5" fill="#1c1f1a">hivemoth</text>
+  <text x="88" y="82" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14" letter-spacing="0.3" fill="#767b71">who publishes what, where, in your MQTT</text>
+</svg>
