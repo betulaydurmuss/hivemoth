@@ -204,6 +204,7 @@ func Frames() []Frame {
 	g.watchers()
 	g.hall1()
 	g.hall2()
+	g.controller()
 	return g.frames()
 }
 
@@ -307,6 +308,34 @@ func (g *gen) hall2() {
 		c.send(4.03+float64(n)*0.3, false, append([]byte{0x16, 0x03, 0x03, 0x04, 0x00}, make([]byte, 1024)...))
 		for at := 15 + float64(n)*0.7; at < 600; at += 10 {
 			c.send(at, true, append([]byte{0x17, 0x03, 0x03, 0x00, 0x30}, make([]byte, 48)...))
+		}
+	}
+}
+
+// controller sets the speed of line 1 every half minute, with a topic
+// alias after the first time.
+func (g *gen) controller() {
+	c := &conn{}
+	for _, s := range g.subs {
+		if s.c.Addr() == ctlHost {
+			c = s
+		}
+	}
+	for i, at := 0, 30.0; at < 600; i, at = i+1, at+30 {
+		p := pub("cmd/line1/speed", 1, false, uint16(10+i), fmt.Sprintf(`{"rpm":%d}`, 1200+40*(i%5))) //nolint:gosec // small
+		p.Alias = 1
+		if i > 0 {
+			p.Topic = ""
+		}
+		c.upP(at, p)
+		c.downP(at+0.002, simple(mqtt.TypePubAck, p.ID))
+		if i > 0 {
+			p.Topic = "cmd/line1/speed"
+		}
+		for _, s := range g.subs {
+			if s != c && slices.ContainsFunc(s.filters, func(f string) bool { return mqtt.Match(f, "cmd/line1/speed") }) {
+				s.downP(at+0.003, mqtt.Packet{Type: mqtt.TypePublish, Topic: "cmd/line1/speed", Payload: p.Payload})
+			}
 		}
 	}
 }
