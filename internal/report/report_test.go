@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -192,5 +193,92 @@ func TestListings(t *testing.T) {
 	var b bytes.Buffer
 	if err := Checks(&b, Markdown); err != nil || !strings.Contains(b.String(), "## unauthorized-publish (bad, needs a policy)") {
 		t.Fatal(err, b.String())
+	}
+}
+
+func TestDetailPages(t *testing.T) {
+	view(t)
+	var takeover string
+	for _, x := range demoView.Sessions {
+		if x.Client == "sensor-hall1-03" && x.Addr == "198.51.100.70" {
+			takeover = x.ID
+		}
+	}
+	s, ok := demoCap.Session(takeover)
+	if !ok {
+		t.Fatal("no session")
+	}
+	var b bytes.Buffer
+	if err := SessionDetail(&b, s, Table); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "session "+takeover, `"sensor-hall1-03" from 198.51.100.70`, "MQTT 3.1.1", "client disconnected",
+		"PACKETS", "CONNECT", "site/hall1/sensor-hall1-03/temp", "QoS 0", "bad   session-takeover")
+	b.Reset()
+	if err := SessionDetail(&b, s, Markdown); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "# Session "+takeover, "## Packets", "- **bad**")
+	dash, _ := demoCap.Session("s2")
+	b.Reset()
+	if err := SessionDetail(&b, dash, Table); err != nil || !strings.Contains(b.String(), "SUBSCRIPTIONS") || !strings.Contains(b.String(), "not authorized") {
+		t.Fatal(err, b.String())
+	}
+	big := demoView.Sessions[0]
+	for _, x := range demoView.Sessions {
+		if x.Client == "historian" {
+			big = x
+		}
+	}
+	h, _ := demoCap.Session(big.ID)
+	b.Reset()
+	if err := SessionDetail(&b, h, Table); err != nil || !strings.Contains(b.String(), "more packets not kept") {
+		t.Fatal(err, h.Omitted)
+	}
+
+	tp, _ := demoCap.Topic("cmd/line1/stop")
+	b.Reset()
+	if err := TopicDetail(&b, tp, Table); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "topic cmd/line1/stop", "1 set, 0 cleared", "WRITERS", "maint-laptop", "READERS", "historian", "#", "RECENT MESSAGES", "now",
+		"unexpected-retain", "unauthorized-publish")
+	cam, _ := demoCap.Topic("cam/12/snapshot")
+	b.Reset()
+	if err := TopicDetail(&b, cam, Markdown); err != nil || !strings.Contains(b.String(), "hex ff d8 ff 00") {
+		t.Fatal(err, b.String())
+	}
+
+	c, _ := demoCap.Client("sensor-hall1-03")
+	b.Reset()
+	if err := ClientDetail(&b, c, Table); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "client sensor-hall1-03", "192.0.2.103, 198.51.100.70", "3, 0 refused", "TOPICS WRITTEN", "SESSIONS", "session-takeover")
+
+	br, _ := demoCap.Broker(netip.MustParseAddrPort("203.0.113.50:1883"))
+	b.Reset()
+	if err := BrokerDetail(&b, br, Table); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.String(), "broker 203.0.113.50:1883", "outside the network, not listed in the policy", "plain MQTT", "gateway-36", "unknown-broker")
+	tls, _ := demoCap.Broker(netip.MustParseAddrPort("192.0.2.10:8883"))
+	b.Reset()
+	if err := BrokerDetail(&b, tls, Markdown); err != nil || !strings.Contains(b.String(), "MQTT over TLS, not readable") || strings.Contains(b.String(), "## Clients") {
+		t.Fatal(err, b.String())
+	}
+	for _, fn := range []func() error{
+		func() error { return SessionDetail(&b, s, JSON) },
+		func() error { return TopicDetail(&b, tp, JSON) },
+		func() error { return ClientDetail(&b, c, JSON) },
+		func() error { return BrokerDetail(&b, br, JSON) },
+	} {
+		b.Reset()
+		if err := fn(); err != nil || !json.Valid(b.Bytes()) {
+			t.Fatal(err)
+		}
+	}
+	if SessionDetail(&b, s, "xml") == nil || TopicDetail(&b, tp, "xml") == nil || ClientDetail(&b, c, "xml") == nil || BrokerDetail(&b, br, "xml") == nil {
+		t.Fatal("bad format accepted")
 	}
 }
